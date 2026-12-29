@@ -100,7 +100,50 @@ def download_clip(url, start, end, rec=None, full=False):
         with yt_dlp.YoutubeDL(o) as ydl:
             return ydl.download([url])
 
-    with_cookies(_do, opts)
+    # escada de fallback: se o seletor de formato reclamar, tenta selecoes cada vez mais simples
+    def _clone(**changes):
+        o = dict(opts)
+        for k, v in changes.items():
+            if v is None:
+                o.pop(k, None)
+            else:
+                o[k] = v
+        return o
+
+    variants = [
+        dict(opts),
+        _clone(format_sort=None, format="bv*+ba/b/b"),
+        _clone(format_sort=None, format=None),
+        _clone(format_sort=None, format="b[height<=1080]/b"),
+    ]
+    last_err = None
+    for o in variants:
+        try:
+            with_cookies(_do, o)
+            last_err = None
+            break
+        except Exception as e:
+            last_err = e
+            if "requested format is not available" not in str(e).lower():
+                raise
+    if last_err is not None:
+        detail = ""
+        try:
+            diag = {"quiet": True, "no_warnings": True, "skip_download": True, "noplaylist": True,
+                    "color": "no_color", "logger": QuietLogger()}
+
+            def _info(o):
+                with yt_dlp.YoutubeDL(o) as ydl:
+                    return ydl.extract_info(url, download=False)
+
+            info = with_cookies(_info, diag)
+            fmts = info.get("formats") or []
+            detail = "; ".join(
+                f"{f.get('format_id')}:{f.get('protocol')}/{f.get('ext')}/{f.get('height')}/{f.get('vcodec')}+{f.get('acodec')}"
+                for f in fmts[:12])
+        except Exception:
+            pass
+        raise RuntimeError(f"nenhum formato baixavel neste video ({last_err}). Formatos vistos: {detail or 'nenhum'}")
     if not os.path.isfile(out):
         base = os.path.splitext(os.path.basename(out))[0]
         alts = [f for f in os.listdir(VIDEOS) if f.startswith(base) and f.endswith(".mp4")]

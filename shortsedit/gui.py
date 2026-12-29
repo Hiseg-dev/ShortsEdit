@@ -100,6 +100,7 @@ class App(tk.Tk):
         self.minsize(900, 780)
         self.q = queue.Queue()
         self.busy = False
+        self._done = False
         self.configure(bg=BG)
         apply_theme(self)
 
@@ -212,14 +213,14 @@ class App(tk.Tk):
         self.var_link = tk.StringVar(value="")
         ttk.Entry(frm_yt, textvariable=self.var_link, width=38).pack(anchor="w")
         ttk.Button(frm_yt, text="Baixar letra + trechos (arquivo selecionado)",
-                   command=lambda: self.run_bg(self.do_lyrics)).pack(fill="x", pady=(6, 2))
+                   command=self.on_lyrics).pack(fill="x", pady=(6, 2))
         ttk.Button(frm_yt, text="Baixar clipe (Inicio/Fim acima)",
-                   command=lambda: self.run_bg(self.do_clip)).pack(fill="x", pady=2)
+                   command=self.on_clip).pack(fill="x", pady=2)
         ttk.Button(frm_yt, text="Baixar video inteiro",
-                   command=lambda: self.run_bg(lambda: self.do_clip(full=True))).pack(fill="x", pady=2)
+                   command=lambda: self.on_clip(full=True)).pack(fill="x", pady=2)
 
         self.btn_gen = ttk.Button(top, text="GERAR VIDEO", style="Accent.TButton",
-                                  command=lambda: self.run_bg(self.do_generate))
+                                  command=self.on_generate)
         self.btn_gen.pack(fill="x", pady=(10, 6))
         self.log = tk.Text(top, height=8, state="disabled", bg=FIELD, fg=FG, insertbackground=FG,
                            selectbackground=SEL, selectforeground=FG, highlightthickness=1,
@@ -293,6 +294,9 @@ class App(tk.Tk):
         try:
             while True:
                 s = self.q.get_nowait()
+                if s is None:
+                    self._done = True
+                    continue
                 self.log.configure(state="normal")
                 self.log.insert("end", s + "\n")
                 self.log.see("end")
@@ -306,6 +310,7 @@ class App(tk.Tk):
             messagebox.showinfo("ShortsEdit", "Aguarde a tarefa atual terminar.")
             return
         self.busy = True
+        self._done = False
         self.btn_gen.configure(state="disabled")
 
         def work():
@@ -327,8 +332,8 @@ class App(tk.Tk):
     def _wait_done(self):
         if not self.busy:
             return
-        if self.q.queue and self.q.queue[-1] is None:
-            self.q.get()
+        if self._done:
+            self._done = False
             self.busy = False
             self.btn_gen.configure(state="normal")
             self.refresh_files()
@@ -399,21 +404,62 @@ class App(tk.Tk):
             raise ValueError(f"tempo invalido: {raw}")
         return t
 
-    def do_generate(self):
+    def on_generate(self):
         files = self.selected()
         if not files:
-            raise ValueError("selecione ao menos um arquivo")
+            messagebox.showwarning("ShortsEdit", "Selecione ao menos um arquivo.")
+            return
+        data = {
+            "mode": self.var_mode.get(), "start": self.var_start.get(), "end": self.var_end.get(),
+            "fade": self.var_fade.get(), "speed": self.var_speed.get(), "split": self.var_split.get(),
+            "color": self.var_color.get(), "zoom": self.var_zoom.get(), "frame": self.var_frame.get(),
+            "style": self.var_style.get(), "texture": self.var_texture.get(),
+            "anim": self.var_anim.get(), "audio": self.var_audio.get(),
+            "cycle": self.var_cycle.get(), "text": self.var_text.get(),
+            "thumb": self.var_thumb.get(), "avatar": self.var_avatar.get(),
+        }
+        self.run_bg(lambda: self.do_generate(files, data))
+
+    def on_clip(self, full=False):
+        url = self.var_link.get().strip()
+        if not url:
+            messagebox.showwarning("ShortsEdit", "Informe o link do YouTube.")
+            return
+        s, e = self.var_start.get(), self.var_end.get()
+        self.run_bg(lambda: self.do_clip(url, s, e, full))
+
+    def on_lyrics(self):
+        files = self.selected()
+        if not files:
+            messagebox.showwarning("ShortsEdit", "Selecione o arquivo de video primeiro.")
+            return
+        url = self.var_link.get().strip()
+        if not url:
+            messagebox.showwarning("ShortsEdit", "Informe o link do YouTube.")
+            return
+        self.run_bg(lambda: self.do_lyrics(files[0], url))
+
+    def do_generate(self, files, data):
+        from .ytclip import parse_time
+
+        def tval(raw, default):
+            raw = str(raw).strip() or default
+            t = parse_time(raw)
+            if t is None or t < 0:
+                raise ValueError(f"tempo invalido: {raw}")
+            return t
+
         clips = []
         for p in files:
             dur = probe_duration(p)
-            start = self.ask_time(self.var_start, "0")
-            end = min(self.ask_time(self.var_end, f"{min(10.0, dur):.1f}"), dur)
+            start = tval(data["start"], "0")
+            end = min(tval(data["end"], f"{min(10.0, dur):.1f}"), dur)
             if end <= start:
                 raise ValueError(f"fim precisa ser maior que o inicio ({os.path.basename(p)})")
             clips.append((p, start, end - start))
-        fade = float(self.var_fade.get() or 0.5)
+        fade = float(data["fade"] or 0.5)
         has_trecho = any(is_trecho_mp4(p) for p in files)
-        if self.var_mode.get() == "aleatorio":
+        if data["mode"] == "aleatorio":
             if not os.path.exists(AVATAR):
                 os.makedirs(os.path.dirname(AVATAR), exist_ok=True)
                 make_placeholder_avatar(AVATAR)
@@ -433,27 +479,27 @@ class App(tk.Tk):
                     r["cycle"] = random_effect_cycle()
                 recipes.append((r, f"_v{i}"))
         else:
-            raw_speed = self.var_speed.get().strip().lower()
+            raw_speed = str(data["speed"]).strip().lower()
             if raw_speed in ("sem", "sem slow", "no", "none", ""):
                 speed = 1.0
             else:
                 speed = float(raw_speed)
             if not 0.5 <= speed <= 2.0:
                 raise ValueError("slow deve estar entre 0.5 e 2.0 (ou 'sem')")
-            cyc = self.var_cycle.get()
+            cyc = data["cycle"]
             rec = dict(
                 speed=speed,
-                split=False if has_trecho else bool(self.var_split.get()),
-                color=None if self.var_color.get() == "nenhum" else self.var_color.get(),
-                zoom=None if self.var_zoom.get() == "nenhum" else self.var_zoom.get(),
-                frame=None if self.var_frame.get() == "nenhuma" else self.var_frame.get(),
-                text_style=self.var_style.get(),
-                texture=None if self.var_texture.get() == "nenhuma" else self.var_texture.get(),
-                text_anim=self.var_anim.get(),
-                audio_style=None if self.var_audio.get() == "original" else self.var_audio.get(),
-                text=self.var_text.get().strip() or None,
-                thumb=None if self.var_thumb.get() == "nenhuma" else self.var_thumb.get(),
-                avatar=self.var_avatar.get().strip() or None,
+                split=False if has_trecho else bool(data["split"]),
+                color=None if data["color"] == "nenhum" else data["color"],
+                zoom=None if data["zoom"] == "nenhum" else data["zoom"],
+                frame=None if data["frame"] == "nenhuma" else data["frame"],
+                text_style=data["style"],
+                texture=None if data["texture"] == "nenhuma" else data["texture"],
+                text_anim=data["anim"],
+                audio_style=None if data["audio"] == "original" else data["audio"],
+                text=str(data["text"]).strip() or None,
+                thumb=None if data["thumb"] == "nenhuma" else data["thumb"],
+                avatar=str(data["avatar"]).strip() or None,
                 fade=fade,
                 cycle=random_effect_cycle() if cyc != "nao" else None,
                 cycle_every=float(cyc) if cyc != "nao" else 15.0,
@@ -470,10 +516,7 @@ class App(tk.Tk):
             render_clips(clips, out, **rec)
             self.log_line(f"pronto: {out}")
 
-    def do_clip(self, full=False):
-        url = self.var_link.get().strip()
-        if not url:
-            raise ValueError("informe o link do YouTube")
+    def do_clip(self, url, start_raw, end_raw, full=False):
         from .ytclip import download_clip, parse_time
         from .ytmeta import fetch as yt_fetch, save_record
         rec = yt_fetch(url)
@@ -483,24 +526,23 @@ class App(tk.Tk):
         if full:
             start, end = 0.0, dur
         else:
-            start = self.ask_time(self.var_start, "0")
-            end = min(self.ask_time(self.var_end, f"{min(10.0, dur):.1f}"), dur)
+            raw = str(start_raw).strip() or "0"
+            start = parse_time(raw)
+            if start is None or start < 0:
+                raise ValueError(f"tempo invalido: {raw}")
+            raw = str(end_raw).strip() or f"{min(10.0, dur):.1f}"
+            end = parse_time(raw)
+            if end is None:
+                raise ValueError(f"tempo invalido: {raw}")
+            end = min(end, dur)
             if end <= start:
                 raise ValueError("fim precisa ser maior que o inicio")
         out = download_clip(url, start, end, rec, full=full or (start <= 0 and end >= dur - 0.5))
         self.log_line(f"baixado: {out} ({probe_duration(out):.1f}s)")
 
-    def do_lyrics(self):
-        files = self.selected()
-        if not files:
-            raise ValueError("selecione o arquivo de video primeiro")
-        url = self.var_link.get().strip()
-        if not url:
-            raise ValueError("informe o link do YouTube")
+    def do_lyrics(self, src, url):
         from . import lyrics as lyr
-        from .ytclip import parse_time  # noqa: F401 (mantem import do pacote carregado)
         from .ytmeta import fetch as yt_fetch, save_record
-        src = files[0]
         rec = yt_fetch(url)
         save_record(rec)
         dur = probe_duration(src)

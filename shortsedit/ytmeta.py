@@ -92,7 +92,9 @@ def with_cookies(fn, opts_base):
 
 def fetch(url):
     opts = {"quiet": True, "no_warnings": True, "skip_download": True, "noplaylist": True,
-            "color": "no_color", "logger": QuietLogger()}
+            "color": "no_color", "logger": QuietLogger(),
+            # metadados nao precisam de formato: nao falhar se o video nao tiver formato baixavel
+            "ignore_no_formats_error": True}
 
     def _do(o):
         with yt_dlp.YoutubeDL(o) as ydl:

@@ -124,13 +124,14 @@ def download_clip(url, start, end, rec=None, full=False):
             break
         except Exception as e:
             last_err = e
-            if "requested format is not available" not in str(e).lower():
+            msg = str(e).lower()
+            if "requested format" not in msg and "no video formats" not in msg:
                 raise
     if last_err is not None:
         detail = ""
         try:
             diag = {"quiet": True, "no_warnings": True, "skip_download": True, "noplaylist": True,
-                    "color": "no_color", "logger": QuietLogger()}
+                    "color": "no_color", "logger": QuietLogger(), "ignore_no_formats_error": True}
 
             def _info(o):
                 with yt_dlp.YoutubeDL(o) as ydl:
@@ -143,7 +144,9 @@ def download_clip(url, start, end, rec=None, full=False):
                 for f in fmts[:12])
         except Exception:
             pass
-        raise RuntimeError(f"nenhum formato baixavel neste video ({last_err}). Formatos vistos: {detail or 'nenhum'}")
+        raise RuntimeError(
+            f"nenhum formato baixavel neste video ({last_err}). Formatos vistos: {detail or 'nenhum'} "
+            f"- se vazio, o video pode exigir login/PO token, ser de membros, aluguel ou DRM")
     if not os.path.isfile(out):
         base = os.path.splitext(os.path.basename(out))[0]
         alts = [f for f in os.listdir(VIDEOS) if f.startswith(base) and f.endswith(".mp4")]

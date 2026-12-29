@@ -1,0 +1,25 @@
+{
+  "mode": "local",
+  "providers": {
+    "local": {
+      "base_url": "http://127.0.0.1:8080/v1",
+      "model": "local-model",
+      "api_key": "no-key"
+    },
+    "openai": {
+      "base_url": "https://api.openai.com/v1",
+      "model": "gpt-4o-mini",
+      "api_key": ""
+    },
+    "deepseek": {
+      "base_url": "https://api.deepseek.com/v1",
+      "model": "deepseek-chat",
+      "api_key": ""
+    },
+    "gemini": {
+      "base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
+      "model": "gemini-2.0-flash",
+      "api_key": ""
+    }
+  }
+}

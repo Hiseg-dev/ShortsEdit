@@ -1,0 +1,15 @@
+# ambiente
+.venv/
+__pycache__/
+*.pyc
+
+# config local com token de API
+ai_config.json
+
+# midia e dados gerados
+videos/
+out/
+trechos/
+meta/
+assets/
+*.tmp.mp4

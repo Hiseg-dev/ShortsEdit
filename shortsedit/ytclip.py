@@ -14,7 +14,7 @@ try:
 except ModuleNotFoundError:
     raise SystemExit("yt-dlp nao instalado. Rode: uv pip install --python .venv\\Scripts\\python.exe yt-dlp")
 
-from .ytmeta import fetch as yt_fetch, save_record
+from .ytmeta import fetch as yt_fetch, save_record, with_cookies
 from .editor import probe_duration
 
 THUMB_MAP = os.path.join("meta", "thumbs_map.json")
@@ -82,6 +82,7 @@ def download_clip(url, start, end, rec=None, full=False):
         "format": "bv*[ext=mp4][height<=1080]+ba[ext=m4a]/b[ext=mp4][height<=1080]"
                   "/bv*[height<=1080]+ba/b[height<=1080]/b",
         "merge_output_format": "mp4",
+        "color": "no_color",
     }
     os.makedirs(VIDEOS, exist_ok=True)
     if full:
@@ -91,8 +92,12 @@ def download_clip(url, start, end, rec=None, full=False):
         opts["download_ranges"] = download_range_func(None, [(start, end)])
         opts["force_keyframes_at_cuts"] = True
     opts["outtmpl"] = os.path.splitext(out)[0] + ".%(ext)s"
-    with yt_dlp.YoutubeDL(opts) as ydl:
-        ydl.download([url])
+
+    def _do(o):
+        with yt_dlp.YoutubeDL(o) as ydl:
+            return ydl.download([url])
+
+    with_cookies(_do, opts)
     if not os.path.isfile(out):
         base = os.path.splitext(os.path.basename(out))[0]
         alts = [f for f in os.listdir(VIDEOS) if f.startswith(base) and f.endswith(".mp4")]

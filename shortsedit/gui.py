@@ -3,6 +3,7 @@ import io
 import json
 import os
 import queue
+import re
 import threading
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
@@ -212,6 +213,19 @@ class App(tk.Tk):
         frm_yt.pack(side="left", fill="y", padx=(6, 0))
         self.var_link = tk.StringVar(value="")
         ttk.Entry(frm_yt, textvariable=self.var_link, width=38).pack(anchor="w")
+        ttk.Label(frm_yt, text="Cookies .txt (opcional, p/ 'not a bot')").pack(anchor="w", pady=(6, 0))
+        row_c = ttk.Frame(frm_yt, style="Panel.TFrame")
+        row_c.pack(fill="x")
+        self.var_cookies = tk.StringVar(value="")
+        try:
+            from .ytmeta import _yt_config
+            self.var_cookies.set(_yt_config().get("cookies_file", ""))
+        except Exception:
+            pass
+        ttk.Entry(row_c, textvariable=self.var_cookies, width=30).pack(side="left")
+        ttk.Button(row_c, text="...", width=3, command=self.pick_cookies).pack(side="left", padx=(4, 0))
+        ttk.Button(frm_yt, text="Como resolver 'not a bot'", command=self.cookies_help).pack(
+            fill="x", pady=(2, 6))
         ttk.Button(frm_yt, text="Baixar letra + trechos (arquivo selecionado)",
                    command=self.on_lyrics).pack(fill="x", pady=(6, 2))
         ttk.Button(frm_yt, text="Baixar clipe (Inicio/Fim acima)",
@@ -319,7 +333,7 @@ class App(tk.Tk):
                 with contextlib.redirect_stdout(buf):
                     fn()
             except Exception as e:
-                self.log_line(f"ERRO: {e}")
+                self.log_line("ERRO: " + re.sub(r"\x1b\[[0-9;]*m", "", str(e)))
             finally:
                 txt = buf.getvalue().strip()
                 if txt:
@@ -420,11 +434,35 @@ class App(tk.Tk):
         }
         self.run_bg(lambda: self.do_generate(files, data))
 
+    def pick_cookies(self):
+        p = filedialog.askopenfilename(filetypes=[("Cookies Netscape", "*.txt"), ("Todos", "*.*")])
+        if p:
+            self.var_cookies.set(p)
+
+    def cookies_help(self):
+        messagebox.showinfo(
+            "Cookies do YouTube",
+            "Se o download falhar com 'Sign in to confirm you're not a bot':\n\n"
+            "1) No navegador logado no YouTube, instale a extensao 'Get cookies.txt LOCALLY'.\n"
+            "2) Exporte as cookies do site youtube.com para um arquivo .txt.\n"
+            "3) Selecione o arquivo aqui em 'Cookies .txt' (fica salvo em yt_config.json).\n"
+            "4) Tente baixar de novo.\n\n"
+            "Alternativa: feche o Chrome/Edge e deixe o campo vazio para o yt-dlp tentar ler "
+            "as cookies do navegador automaticamente (pode falhar se o navegador usar "
+            "criptografia nova).")
+
+    def _save_cookies_cfg(self):
+        p = self.var_cookies.get().strip()
+        if p:
+            from .ytmeta import save_yt_config
+            save_yt_config(cookies_file=p)
+
     def on_clip(self, full=False):
         url = self.var_link.get().strip()
         if not url:
             messagebox.showwarning("ShortsEdit", "Informe o link do YouTube.")
             return
+        self._save_cookies_cfg()
         s, e = self.var_start.get(), self.var_end.get()
         self.run_bg(lambda: self.do_clip(url, s, e, full))
 
@@ -437,6 +475,7 @@ class App(tk.Tk):
         if not url:
             messagebox.showwarning("ShortsEdit", "Informe o link do YouTube.")
             return
+        self._save_cookies_cfg()
         self.run_bg(lambda: self.do_lyrics(files[0], url))
 
     def do_generate(self, files, data):

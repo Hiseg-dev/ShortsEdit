@@ -130,6 +130,22 @@ efeitos a cada 15s quando 2+ clipes somam mais de 30s.
   gravada, incluindo frases em sequencia (intervalo `13-18` no menu / "Unir selecionados" na GUI)
 - Ajuste de sincronia (offset em segundos) no download da letra
 
+## Downloads do YouTube (cookies)
+
+Se o yt-dlp falhar com `Sign in to confirm you're not a bot`, o ShortsEdit tenta
+automaticamente cookies de arquivo/navegador, nesta ordem:
+
+1. `yt_config.json` na pasta de trabalho: `{"cookies_file": "caminho/cookies.txt"}` ou
+   `{"cookies_browser": "firefox"}` (tambem editavel pela GUI: campo **Cookies .txt** na
+   secao YouTube)
+2. Variaveis `SHORTSEDIT_COOKIES_FILE` / `SHORTSEDIT_COOKIES_BROWSER`
+3. Navegadores instalados (edge, chrome, firefox, brave, chromium, opera)
+
+O jeito mais confiavel em Windows e exportar as cookies com a extensao
+"Get cookies.txt LOCALLY" (navegador logado no YouTube) e apontar o `.txt` no campo
+**Cookies .txt** da GUI (ou `cookies_file`). Chrome/Edge novos podem bloquear a leitura
+automatica (banco de cookies travado / criptografia nova).
+
 ## Agente de IA
 
 Chat criativo que le videos locais, metadados do YouTube, trechos e letras para sugerir

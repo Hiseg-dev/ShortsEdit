@@ -9,12 +9,84 @@ except ModuleNotFoundError:
     raise SystemExit("yt-dlp nao instalado. Rode: uv pip install --python .venv\\Scripts\\python.exe yt-dlp")
 
 OUT = os.path.join("meta", "youtube")
+_COOKIE_OK = None
+_RETRY_HINTS = ("sign in", "not a bot", "confirm you", "login", "cookie", "could not find",
+                "failed to decrypt", "could not copy", "dpapi", "decrypt", "keyring",
+                "browser", "permission")
+YT_CONFIG = "yt_config.json"
+
+
+def _yt_config():
+    try:
+        with open(YT_CONFIG, encoding="utf-8") as fp:
+            return json.load(fp)
+    except Exception:
+        return {}
+
+
+def save_yt_config(cookies_file="", cookies_browser=""):
+    cfg = {}
+    if cookies_file:
+        cfg["cookies_file"] = cookies_file
+    if cookies_browser:
+        cfg["cookies_browser"] = cookies_browser
+    with open(YT_CONFIG, "w", encoding="utf-8") as fp:
+        json.dump(cfg, fp, ensure_ascii=False, indent=2)
+
+
+def cookie_variants():
+    """Tentativas de cookies: sem nada, arquivo/browser configurado e navegadores comuns."""
+    cfg = _yt_config()
+    v = [{}]
+    f = os.environ.get("SHORTSEDIT_COOKIES_FILE") or cfg.get("cookies_file")
+    b = os.environ.get("SHORTSEDIT_COOKIES_BROWSER") or cfg.get("cookies_browser")
+    if f:
+        v.append({"cookiefile": os.path.expanduser(f)})
+    if b:
+        v.append({"cookiesfrombrowser": (b,)})
+    for br in ("edge", "chrome", "firefox", "brave", "chromium", "opera"):
+        v.append({"cookiesfrombrowser": (br,)})
+    return v
+
+
+def with_cookies(fn, opts_base):
+    """Executa fn(opts) tentando sem cookies e, se o YouTube pedir login, com cookies
+    do navegador/arquivo. Lembra a variante que funcionou."""
+    global _COOKIE_OK
+    variants = ([_COOKIE_OK] if _COOKIE_OK is not None else []) + cookie_variants()
+    seen = set()
+    last = None
+    bot_err = None
+    for extra in variants:
+        key = json.dumps(extra, sort_keys=True)
+        if key in seen:
+            continue
+        seen.add(key)
+        opts = dict(opts_base)
+        opts.update(extra)
+        try:
+            res = fn(opts)
+            _COOKIE_OK = extra
+            return res
+        except Exception as e:
+            last = e
+            msg = str(e).lower()
+            if "not a bot" in msg or "sign in" in msg:
+                bot_err = e
+            if not any(t in msg for t in _RETRY_HINTS):
+                raise
+    raise bot_err or last
 
 
 def fetch(url):
-    opts = {"quiet": True, "no_warnings": True, "skip_download": True, "noplaylist": True}
-    with yt_dlp.YoutubeDL(opts) as ydl:
-        info = ydl.extract_info(url, download=False)
+    opts = {"quiet": True, "no_warnings": True, "skip_download": True, "noplaylist": True,
+            "color": "no_color"}
+
+    def _do(o):
+        with yt_dlp.YoutubeDL(o) as ydl:
+            return ydl.extract_info(url, download=False)
+
+    info = with_cookies(_do, opts)
     if info.get("_type") == "playlist":
         info = next((e for e in info.get("entries") or [] if e), info)
     rec = {

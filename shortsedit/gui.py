@@ -846,6 +846,28 @@ class AIWindow(tk.Toplevel):
         self.btn.configure(state="disabled")
         msgs = list(self.messages)
 
+        # Short confirmations like "Pode criar" / "gera o mix" execute the plan
+        # instead of just chatting another suggestion.
+        confirm = bool(re.search(
+            r"\b(pode (criar|montar|gerar)|cri[ae] (o |esse )?mix|mont[ae] (o |esse )?mix|"
+            r"ger[ae] (o |esse )?mix|execut[ae]|manda ver|faz (o |esse )?mix|bora)\b",
+            text, re.I)) and bool(self.messages[1:-1])
+        if confirm:
+            self.pending_kind = "plan"
+            req = ("Monte o roteiro executavel do mix combinando a ultima sugestao "
+                   "da conversa com este pedido do usuario: " + text)
+            hist = list(self.messages[1:-1])
+
+            def work_plan():
+                try:
+                    self.q.put(("plan", self.ai.plan_mix(req, history=hist)))
+                except Exception as e:
+                    self.q.put(("err", str(e)))
+
+            threading.Thread(target=work_plan, daemon=True).start()
+            self.after(150, self._poll)
+            return
+
         def work():
             try:
                 self.q.put(("ok", self.ai.chat(msgs)))

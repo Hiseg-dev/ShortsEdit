@@ -16,6 +16,18 @@ _RETRY_HINTS = ("sign in", "not a bot", "confirm you", "login", "cookie", "could
 YT_CONFIG = "yt_config.json"
 
 
+class QuietLogger:
+    """Captura mensagens do yt-dlp para nao poluir o log durante as tentativas de cookies."""
+    def debug(self, msg):
+        pass
+
+    def warning(self, msg):
+        pass
+
+    def error(self, msg):
+        pass
+
+
 def _yt_config():
     try:
         with open(YT_CONFIG, encoding="utf-8") as fp:
@@ -80,7 +92,7 @@ def with_cookies(fn, opts_base):
 
 def fetch(url):
     opts = {"quiet": True, "no_warnings": True, "skip_download": True, "noplaylist": True,
-            "color": "no_color"}
+            "color": "no_color", "logger": QuietLogger()}
 
     def _do(o):
         with yt_dlp.YoutubeDL(o) as ydl:

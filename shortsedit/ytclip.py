@@ -14,7 +14,7 @@ try:
 except ModuleNotFoundError:
     raise SystemExit("yt-dlp nao instalado. Rode: uv pip install --python .venv\\Scripts\\python.exe yt-dlp")
 
-from .ytmeta import fetch as yt_fetch, save_record, with_cookies
+from .ytmeta import QuietLogger, fetch as yt_fetch, save_record, with_cookies
 from .editor import probe_duration
 
 THUMB_MAP = os.path.join("meta", "thumbs_map.json")
@@ -78,19 +78,20 @@ def download_clip(url, start, end, rec=None, full=False):
         "quiet": True,
         "no_warnings": True,
         "noplaylist": True,
-        # nunca baixar 4K: para status 1080p ja sobra e o arquivo fica enorme
-        "format": "bv*[ext=mp4][height<=1080]+ba[ext=m4a]/b[ext=mp4][height<=1080]"
-                  "/bv*[height<=1080]+ba/b[height<=1080]/b",
-        "merge_output_format": "mp4",
         "color": "no_color",
+        "logger": QuietLogger(),
+        # cap de 1080p sem exigir combinacao de container/protocolo (evita "format is not available")
+        "format": "bv*[height<=1080]+ba/b[height<=1080]/bv*+ba/b",
+        "format_sort": ["res:1080"],
+        "merge_output_format": "mp4",
     }
     os.makedirs(VIDEOS, exist_ok=True)
     if full:
         out = os.path.join(VIDEOS, f"{rec['id']}.mp4")
     else:
         out = os.path.join(VIDEOS, f"{rec['id']}_{fmt(start)}-{fmt(end)}.mp4")
-        # HLS (m3u8) primeiro, como no down_play: corte por ffmpeg por HTTP e seek mais confiavel
-        opts["format"] = ("bv*[height<=1080][protocol*=m3u8]+ba[protocol*=m3u8]/" + opts["format"])
+        # prefere HLS (m3u8) no corte, como no down_play: seek por HTTP mais confiavel
+        opts["format_sort"] = ["proto:m3u8_native:m3u8", "res:1080"]
         opts["download_ranges"] = download_range_func(None, [(start, end)])
         opts["force_keyframes_at_cuts"] = True
     opts["outtmpl"] = os.path.splitext(out)[0] + ".%(ext)s"

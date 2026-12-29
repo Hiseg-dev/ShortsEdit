@@ -89,6 +89,8 @@ def download_clip(url, start, end, rec=None, full=False):
         out = os.path.join(VIDEOS, f"{rec['id']}.mp4")
     else:
         out = os.path.join(VIDEOS, f"{rec['id']}_{fmt(start)}-{fmt(end)}.mp4")
+        # HLS (m3u8) primeiro, como no down_play: corte por ffmpeg por HTTP e seek mais confiavel
+        opts["format"] = ("bv*[height<=1080][protocol*=m3u8]+ba[protocol*=m3u8]/" + opts["format"])
         opts["download_ranges"] = download_range_func(None, [(start, end)])
         opts["force_keyframes_at_cuts"] = True
     opts["outtmpl"] = os.path.splitext(out)[0] + ".%(ext)s"

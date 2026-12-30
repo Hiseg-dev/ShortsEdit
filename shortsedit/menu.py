@@ -11,8 +11,10 @@ except Exception:
     pass
 
 try:
-    from .editor import (AUDIO_STYLES, PRESETS, TEXT_STYLES, make_placeholder_avatar,
-                        probe_duration, render_clips)
+    from .editor import (AUDIO_STYLES, PRESETS, TEXT_ANIMS, TEXT_COLORS, TEXT_FONTS,
+                        TEXT_ORIENTATIONS, TEXT_POSITIONS, TEXT_STYLES,
+                        contexto_dos_arquivos, make_placeholder_avatar, probe_duration,
+                        render_clips, resolver_texto_efeito)
 except ModuleNotFoundError as e:
     if e.name == "PIL":
         raise SystemExit("Pillow nao instalado neste Python. Rode: python -m pip install pillow")
@@ -280,7 +282,9 @@ def find_potplayer():
 
 
 def download_lyrics(srcs):
-    url = ask("Link do YouTube", "")
+    from . import links
+    salvo = links.obter(srcs[0])
+    url = ask("Link do YouTube", (salvo or {}).get("url", ""))
     if not url:
         return []
     try:
@@ -290,6 +294,16 @@ def download_lyrics(srcs):
         print(err(f"  falhou ao buscar metadados: {e}"))
         return []
     print(f"  video: {rec.get('title')} ({rec.get('channel')})")
+    from . import lyrics as lyr
+    titulo_link = rec.get("title") or ""
+    bate, motivo = lyr.conferir_titulo(srcs[0], titulo_link, rec.get("id") or lyr.youtube_id(url))
+    if bate is False:
+        print(err(f"  link nao parece ser deste video: {motivo}"))
+        print(err("  confira o arquivo selecionado ou use o link do video correto"))
+        return []
+    if bate is None:
+        print(hint(f"  aviso: {motivo}; seguindo com a letra de '{titulo_link}'"))
+    links.registrar_rec(rec, arquivo=srcs[0])
     thumb_path = rec.get("thumbnail")
     if thumb_path and os.path.isfile(thumb_path):
         mp = os.path.join("meta", "thumbs_map.json")
@@ -304,14 +318,17 @@ def download_lyrics(srcs):
         print(f"  thumb vinculada: {thumb_path}")
     target = probe_duration(srcs[0])
     try:
-        from . import lyrics as lyr
-        res = lyr.find_and_save(f"{rec.get('title') or ''} {rec.get('channel') or ''}".strip(),
+        res = lyr.find_and_save(f"{titulo_link} {rec.get('channel') or ''}".strip(),
                                 duration=target)
     except Exception as e:
         print(err(f"  falhou ao baixar letra: {e}"))
         return []
     if not res:
         print(err("  letra nao encontrada"))
+        return []
+    rotulo_letra = f"{res['record'].get('artistName') or ''} - {res['record'].get('trackName') or ''}".strip(" -")
+    if lyr.titulos_batem(titulo_link, rotulo_letra) is False:
+        print(err(f"  a letra encontrada ('{rotulo_letra}') nao bate com o titulo do link ('{titulo_link}')"))
         return []
     print(f"  letra: {res['record'].get('artistName')} - {res['record'].get('trackName')}"
           f" ({res['record'].get('duration')}s; video local {target:.1f}s)"
@@ -449,17 +466,39 @@ def controlado_params(thumbs=()):
     if frame not in (None, "borda"):
         print(err("  moldura invalida (use borda)"))
         raise Back()
-    text_style = check_or_back(ask("Estilo do texto (" + "/".join(TEXT_STYLES) + ")", "padrao"))
-    if text_style not in TEXT_STYLES:
+    print("  Estilos: auto, " + ", ".join(TEXT_STYLES))
+    text_style = check_or_back(ask("Estilo do texto (auto = pelo contexto)", "auto")).strip().lower()
+    if text_style not in ("auto",) + TEXT_STYLES:
         print(err(f"  estilo invalido: {text_style}"))
+        raise Back()
+    print("  Fontes: auto, " + ", ".join(TEXT_FONTS))
+    text_font = check_or_back(ask("Fonte do texto (auto = pelo contexto)", "auto")).strip().lower()
+    if text_font not in ("auto",) + TEXT_FONTS:
+        print(err(f"  fonte invalida: {text_font}"))
+        raise Back()
+    print("  Cores: auto, " + ", ".join(TEXT_COLORS))
+    text_color = check_or_back(ask("Cor do texto (auto = pelo contexto)", "auto")).strip().lower()
+    if text_color not in ("auto",) + TEXT_COLORS:
+        print(err(f"  cor invalida: {text_color}"))
         raise Back()
     texture = check_or_back(ask("Textura (grao/luz, enter = nenhuma)", "")) or None
     if texture not in (None, "grao", "luz"):
         print(err("  textura invalida (use grao ou luz)"))
         raise Back()
-    text_anim = check_or_back(ask("Animacao do texto (fade/slide)", "fade"))
-    if text_anim not in ("fade", "slide"):
-        print(err("  animacao invalida (use fade ou slide)"))
+    print("  Posicoes: auto, " + ", ".join(TEXT_POSITIONS))
+    text_pos = check_or_back(ask("Posicao do texto (auto = pelo contexto)", "auto")).strip().lower()
+    if text_pos not in ("auto",) + TEXT_POSITIONS:
+        print(err(f"  posicao invalida (use auto ou {', '.join(TEXT_POSITIONS)})"))
+        raise Back()
+    print("  Orientacoes: auto, " + ", ".join(TEXT_ORIENTATIONS))
+    text_orient = check_or_back(ask("Orientacao do texto (auto = pelo contexto)", "auto")).strip().lower()
+    if text_orient not in ("auto",) + TEXT_ORIENTATIONS:
+        print(err(f"  orientacao invalida (use auto ou {', '.join(TEXT_ORIENTATIONS)})"))
+        raise Back()
+    print("  Animacoes: auto, " + ", ".join(TEXT_ANIMS))
+    text_anim = check_or_back(ask("Animacao do texto (auto = pelo contexto)", "auto")).strip().lower()
+    if text_anim not in ("auto",) + TEXT_ANIMS:
+        print(err(f"  animacao invalida (use auto ou {', '.join(TEXT_ANIMS)})"))
         raise Back()
     print("  Audio: " + ", ".join(AUDIO_STYLES))
     audio_style = check_or_back(
@@ -495,8 +534,9 @@ def controlado_params(thumbs=()):
             print(err(f"  avatar nao encontrado: {avatar}"))
             raise Back()
     return dict(speed=speed, split=split, color=color, text=text, text_style=text_style,
+                text_font=text_font, text_color=text_color,
                 avatar=avatar, zoom=zoom, frame=frame, texture=texture, audio_style=audio_style,
-                thumb=thumb, text_anim=text_anim,
+                thumb=thumb, text_anim=text_anim, text_pos=text_pos, text_orient=text_orient,
                 cycle=random_effect_cycle() if cyc else None,
                 cycle_every=float(cyc) if cyc else 15.0)
 
@@ -672,6 +712,8 @@ def main():
             base = "mix_" + "_".join(f"{s:g}-{s + d:g}" for _, s, d in clips)
 
         for rec, suffix in recipes:
+            resolver_texto_efeito(rec, contexto_dos_arquivos(srcs),
+                                  tem_letra=any(is_trecho_mp4(s) for s in srcs))
             out = os.path.join(OUT, base + suffix + ".mp4")
             print(f"\n  {title('GERANDO')} {out}")
             render_clips(clips, out, **rec)

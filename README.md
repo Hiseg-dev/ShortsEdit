@@ -1,15 +1,26 @@
 # ShortsEdit
 
+<img src="shortsedit/assets/icon.png" width="96" alt="Icone do ShortsEdit">
+
 Editor de videos para status (9:16, 1080x1920) em Python + FFmpeg.
-Gera clipes com slow, split, filtros de cor, texto animado, thumb, avatar,
-transicoes de efeito, templates de audio por estilo, trechos com letra
-sincronizada, downloads do YouTube e um agente de IA que sugere e monta roteiros.
+Gera clipes com slow, split, filtros de cor por ambiente, texto animado, thumb, avatar
+(inclusive emojis), transicoes de efeito, templates de audio por estilo, trechos em lote
+(por letra, tempo ou deteccao de cena), downloads do YouTube/Instagram e um agente de IA
+que sugere e monta roteiros executaveis ou roteiros textuais `.md` por funcao narrativa.
 
-![Janela principal](docs/screen_main.png)
+![Janela principal - Studio](screens/studio.png)
 
-| Assistente IA | Configuracoes da IA |
+| Assistente IA | Roteiros |
 |---|---|
-| ![Assistente IA](docs/screen_ai.png) | ![Configuracoes da IA](docs/screen_settings.png) |
+| ![Assistente IA](screens/assistente_ia.png) | ![Roteiros](screens/roteiros.png) |
+
+| Trechos em lote | Renderizacoes |
+|---|---|
+| ![Trechos em lote](screens/trechos.png) | ![Renderizacoes](screens/renderizacoes.png) |
+
+| Contextos de rede social | Sobre |
+|---|---|
+| ![Contextos de rede social](screens/contextos.png) | ![Sobre](screens/sobre.png) |
 
 ## Requisitos
 
@@ -76,12 +87,15 @@ Os dados ficam numa pasta de trabalho configuravel, com as pastas internas padra
 shortsedit/
   editor.py      nucleo de renderizacao (filtros FFmpeg, overlay, audio, ciclo, render_plan)
   menu.py        menu interativo no terminal
-  gui.py         interface grafica (Tkinter, tema neon, janelas IA/Config/diretorios)
+  gui.py         interface grafica (Tkinter, tema neon, janelas IA/Config/diretorios/historico)
   paths.py       pasta de trabalho configuravel (Documentos/ShortsEdit por padrao)
   ai.py          agente de IA (varios provedores, roteiro JSON executavel)
+  tags.py        etiquetas #hashtag: ambiente, regiao/cultura e funcao narrativa (meta/tags.json)
+  contextos.py   contextos de rede social e ambientacoes preferidas (meta/contextos.json)
+  roteiros.py    historico de roteiros JSON e textuais .md (meta/roteiros/)
   aleatorio.py   receitas aleatorias e ciclo de efeitos
   lyrics.py      busca letras sincronizadas (LRCLIB) e gera .srt
-  trechos.py     cria trechos (json) a partir do .lrc
+  trechos.py     trechos por letra (.lrc), tempo fixo, deteccao de cena ou manual
   ytmeta.py      metadados + thumbnail do YouTube
   ytclip.py      download de video/clipe do YouTube (compacta arquivos grandes)
   meta.py        metadados + thumbs dos videos locais
@@ -93,18 +107,141 @@ run.bat / run_gui.bat   atalhos no Windows
 
 ## Fluxo na GUI
 
-1. **Arquivos**: lista os videos de `videos/` e os trechos mp4 gerados (selecao multipla;
-   `1+2` no menu para mixar). Botoes: `Baixar video clip do YouTube`, mudar/abrir pasta.
-2. **Trecho**: Inicio/Fim/Fade e **Criar trecho (mp4 com letra)** (unir selecionados em um mp4
-   com frases sincronizadas ou gerar separados).
-3. **Efeitos**: Modo (controlado/aleatorio), Slow (`sem`/`no` = sem slow), Split, Filtro de cor,
-   Zoom, Moldura, Estilo/animação de texto, Textura, Estilo de audio, Transicao de efeito
-   (10/15/20s), Texto, Thumb, Avatar.
+A janela principal tem abas: **Studio | Assistente IA | Roteiros | Renderizacoes | Sobre**,
+com seletor de **Tema** no topo (`neon` roxo/rosa, `azul`, `verde` — salvo em `meta/ui.json`).
+**Config. IA** e **Contextos** ficam no topo; **Renderizacoes** lista os mp4 de `out/`.
+
+1. **Arquivos** (aba Studio): lista os videos de `videos/` e os trechos mp4 gerados (selecao
+   multipla; `1+2` no menu para mixar). Botoes: `Baixar video clip do YouTube`, mudar/abrir pasta.
+2. **Trecho**: Inicio/Fim/Fade, **Criar trecho (mp4 com letra)** e **Trechos (lote)...**
+   (janela de trechos: gerar por tempo/cena, filtrar, rotular, renderizar em lote, unir).
+3. **Efeitos**: Modo (controlado/aleatorio), Slow (`sem`/`no` = sem slow), Split, Filtro de cor
+   (`auto` escolhe pelo ambiente), Zoom, Moldura, Estilo/animação de texto, Textura, Estilo de
+   audio, Transicao de efeito (10/15/20s), Texto, Thumb, Avatar (arquivo ou emoji do ambiente).
 4. **YouTube**: baixar letra + trechos, clipe (Inicio/Fim) ou video inteiro.
-5. **Assistente IA** e **Config. IA** no topo.
+5. **Contextos**, **Sobre**, **Assistente IA**, **Roteiros IA** e **Config. IA** no topo.
 
 No modo aleatorio sao geradas 2 versoes (`_v1`, `_v2`); a v2 ganha transicao automatica de
 efeitos a cada 15s quando 2+ clipes somam mais de 30s.
+
+## Etiquetas de ambientacao (#hashtags)
+
+Cada musica/video pode receber hashtags de estilo em `meta/tags.json`
+(`#sensual`, `#romantico`, `#festejo`, `#triste`, `#religioso`, `#infantil`, `#motivacional`).
+Essas tags entram no contexto do assistente IA, que passa a evitar combinacoes
+conflitantes (ex.: musica `#sensual` num roteiro `#romantico`) e o roteiro e
+validado/reenviado ao modelo se misturar ambientes.
+
+```powershell
+.venv\Scripts\python.exe -m shortsedit.tags            # gera/atualiza automaticamente pelo titulo e letra
+.venv\Scripts\python.exe -m shortsedit.tags --listar   # mostra as etiquetas atuais
+.venv\Scripts\python.exe -m shortsedit.tags --forcar   # refaz tudo (descarta ajustes manuais)
+```
+
+Alem das etiquetas de ambiente, existem rotulos de **contexto regional/cultural**
+(`#latino`, `#brasileiro`, `#europeu`, `#estadunidense`, `#asiatico`, `#africano`,
+`#internacional`, `#misto`) e de **funcao narrativa** para trechos
+(`#abertura`, `#comedia`, `#transicao`, `#acao`, `#emocional`, `#encerramento`), todos com
+varias variacoes reconhecidas. Na GUI, **Editar tags do selecionado** (janela principal) e
+**Rotular selecionados** (janela Trechos) aplicam as etiquetas em lote.
+
+O arquivo pode ser editado a mao (suas etiquetas sao preservadas nas proximas
+execucoes):
+
+```json
+{
+  "Nome da Musica.mp4": ["#romantico", "#praiano"],
+  "Outra Musica.mp4": ["#sensual", "#festejo"]
+}
+```
+
+## Trechos em lote
+
+A janela **Trechos (lote)...** (secao 2) usa os videos selecionados na janela principal:
+
+- **tempo**: cortes fixos por `Duracao`, `Passo` e `Inicio` (segundos);
+- **cenas**: cortes por mudanca de cena detectada pelo FFmpeg (`showinfo`), respeitando duracao;
+- gera `.json` em `trechos/<titulo-do-video>/` com `origem` (`letra`/`tempo`/`cena`/`manual`)
+  e texto opcional;
+- lista com filtro por video/texto/tag, preview, **Selecionar video todo**, **Rotular
+  selecionados**, **Renderizar selecionados**, **Unir selecionados** (mesmo video), **Excluir**;
+- trechos antigos de letra nao sao apagados ao gerar tempo/cena; a pasta usa o titulo do video
+  (mesma convencao dos trechos com letra).
+
+## Roteiro textual (.md) por funcao narrativa
+
+No **Assistente IA**, o botao **Roteiro .md** (ou pedir citando `.md`/`markdown`/`textual`/`por
+funcao`) gera um roteiro em Markdown organizado em secoes (abertura/nostalgia, comedia/memes,
+acao/climax, emocional/encerramento), usando as fontes locais com arquivo + inicio-fim sugeridos,
+tags/descricoes e sugestoes de busca quando faltar fonte. Fica em `meta/roteiros/*.md` e aparece
+em **Roteiros salvos** (preview, editar, excluir).
+
+## Contextos de rede social
+
+O botao **Contextos** (janela principal e Assistente IA) edita as ambientacoes preferidas por
+rede: YouTube, Instagram, Kwai, TikTok, X e Facebook (uma ou mais por rede), salvas em
+`meta/contextos.json`. No Assistente IA, o seletor **Rede** define o contexto ativo. O contexto e
+**nao bloqueante**: orienta a IA e o pedido do usuario sempre prevalece.
+
+## Cores, avatares e conflitos
+
+- Filtros de cor por ambiente: `alegre_sol/alegre_festa`, `triste_frio/triste_melancolico`,
+  `romantico_rosa/romantico_sonho`, `agitado_neon/agitado_pista`; o filtro `auto` escolhe pelo
+  ambiente e alterna as variacoes por clipe nos roteiros.
+- Avatares de emoji por ambiente em `assets/avatares/` (alegre, triste, romantico, agitado,
+  festejo, sensual, motivacional, infantil), selecionaveis ao lado do campo Avatar.
+- Conflitos de ambientacao nunca abortam: o roteiro e salvo com o aviso **CONFLITO GRAVE** e o
+  usuario decide gerar mesmo assim, editar (JSON) ou excluir.
+
+## Divulgacao e prints
+
+Os prints atuais ficam em `screens/` (Studio, Assistente IA, Roteiros, Renderizacoes, Trechos,
+Contextos, Config. IA e Sobre). Veja `docs/DIVULGACAO.md` para legendas, textos prontos para post
+e checklist de publicacao.
+
+Screens antigos (legado): `docs/screen_main.png`, `docs/screen_ai.png` e
+`docs/screen_settings.png`.
+
+## Historico de roteiros
+
+Todo roteiro JSON gerado pelo assistente e salvo em `meta/roteiros/` com data,
+titulo, pedido e as hashtags de ambientacao — mesmo que voce nao gere o mix na hora.
+
+- **GUI**: botao `Roteiros IA` (janela principal) ou `Roteiros salvos` (Assistente IA)
+  mostra o historico, a descricao do roteiro e permite `Gerar mix selecionado` ou excluir.
+- **Terminal**: `/roteiros` lista e `/gerar <n>` gera um roteiro no chat da IA, ou:
+
+```powershell
+.venv\Scripts\python.exe -m shortsedit.roteiros            # lista o historico
+.venv\Scripts\python.exe -m shortsedit.roteiros gerar 1    # gera o roteiro numero 1
+```
+
+## Conferencia de titulo (letra x video)
+
+Antes de aplicar letra/trechos, o app compara o titulo do link do YouTube com o
+titulo do video selecionado (metadados em `meta/youtube/` ou nome do arquivo; se
+o arquivo tem o id do YouTube, aceita quando o id confere). Se nao bater, aborta
+com o motivo em vez de gravar a letra no video errado. A letra encontrada no
+LRCLIB tambem e conferida contra o titulo do link.
+
+Para conferir .srt ja existentes e corrigir os errados (rebaixa a letra usando
+o link salvo em `meta/links.json`):
+
+```powershell
+.venv\Scripts\python.exe -m shortsedit.lyrics --conferir
+.venv\Scripts\python.exe -m shortsedit.lyrics --corrigir
+```
+
+## Links salvos (meta/links.json)
+
+Todo download (metadados, clipe inteiro/cortado ou letra) registra a URL do YouTube
+em `meta/links.json`, por id e por nome de arquivo. Assim da para rebaixar letra ou
+corrigir depois sem procurar o link: na GUI, com o campo de link vazio ele usa o
+link salvo do video selecionado; no menu, o link salvo aparece como padrao.
+
+```powershell
+.venv\Scripts\python.exe -m shortsedit.links   # importa metadados antigos e lista os links
+```
 
 ## Efeitos
 
@@ -114,7 +251,17 @@ efeitos a cada 15s quando 2+ clipes somam mais de 30s.
 - `zoom`: `in` (fixo 1.15x) ou `pan`
 - `frame`: `borda` (moldura branca)
 - `texture`: `grao` (ruido temporal) ou `luz` (light leak)
-- `text_style`: padrao, sombra, neon, caixa; `text_anim`: fade, slide
+- `text_style`: padrao, sombra, neon, caixa, contorno, brilho (ou `auto`)
+- `text_font`: arial, impact, georgia, trebuchet, segoe, segoe_script, comic, consolas (ou `auto`)
+- `text_color`: branco, rosa, dourado, azul, vermelho, roxo, verde, ciano, amarelo, laranja (ou `auto`)
+- `text_pos`: base, topo, centro, topo_esq, topo_dir, base_esq, base_dir, esq, dir (ou `auto`)
+- `text_orient`: horizontal, vertical, diagonal (ou `auto`)
+- `text_anim`: surgir (aparece suave), rolar (entra pela lateral), descer, subir, fade, slide (ou `auto`)
+  - `auto` escolhe fonte, cor, estilo, posicao e animacao pelo contexto/tags do video:
+    romantico -> segoe_script + rosa + brilho + horizontal/surgir; triste -> georgia + azul +
+    sombra + descer; festejo -> impact + amarelo + contorno + diagonal/rolar; sensual ->
+    impact + vermelho + neon + diagonal/rolar; motivacional -> impact + verde + contorno +
+    vertical/subir; trecho com letra -> topo (para nao sobrepor a letra gravada)
 - `thumb`: card 16:9 com slide-in (vinculada ao video pelo `meta/thumbs_map.json`)
 - `avatar`: foto circular com anel branco
 - `audio_style`: reggaeton, reggae, pop, dance, disco, mpb

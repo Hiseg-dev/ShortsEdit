@@ -11,7 +11,8 @@ import subprocess
 import sys
 
 APP_NAME = "ShortsEdit"
-SUBDIRS = ("videos", os.path.join("out", "menu"), "trechos", "meta", "assets")
+SUBDIRS = ("videos", os.path.join("out", "menu"), "trechos", "meta",
+           os.path.join("meta", "roteiros"), "assets")
 
 
 def _config_dir():

@@ -148,6 +148,11 @@ def save_record(rec):
     }]
     with open(idx_path, "w", encoding="utf-8") as fp:
         json.dump(index, fp, ensure_ascii=False, indent=2)
+    try:
+        from . import links
+        links.registrar_rec(rec)
+    except Exception:
+        pass
     return meta_path
 
 

@@ -5,33 +5,138 @@ import os
 import queue
 import re
 import threading
+import time
 import tkinter as tk
+import webbrowser
 from tkinter import filedialog, messagebox, ttk
 
+from . import contextos, roteiros
 from .aleatorio import AVATAR, available_thumbs, make_placeholder_avatar, random_effect_cycle, random_recipe
-from .editor import AUDIO_STYLES, PRESETS, TEXT_STYLES, probe_duration, render_clips
-from .menu import (TRECHOS, VIDEO_EXTS, _natural_key, is_trecho_mp4, render_trecho_mp4, trecho_text,
-                   trechos_for, video_title)
-from .trechos import make_trechos, safe_name
+from .editor import (AUDIO_STYLES, EMOJI_AVATAR_DIR, PRESETS, TEXT_ANIMS, TEXT_COLORS, TEXT_FONTS,
+                     TEXT_ORIENTATIONS, TEXT_POSITIONS, TEXT_STYLES, contexto_dos_arquivos,
+                     ensure_emoji_avatars, probe_duration, render_clips, render_plan,
+                     resolver_texto_efeito)
+from .menu import (TRECHOS, VIDEO_EXTS, _natural_key, available_trechos, is_trecho_mp4,
+                   render_trecho_mp4, trecho_text, trechos_for, video_title)
+from .trechos import make_trechos, make_trechos_tempo, safe_name
 
 OUT = os.path.join("out", "menu")
-
-# tema "neon" (escuro azul/roxo com acentos magenta e ciano)
-BG = "#120f2b"
-PANEL = "#1a1640"
-FIELD = "#0d0b22"
-FG = "#ece9ff"
-MUTED = "#9a93c9"
-BORDER = "#3a3170"
-ACCENT = "#e94fb5"
-ACCENT_HOVER = "#ff6fc9"
-ACCENT2 = "#38d6e8"
-BTN = "#2a2358"
-BTN_HOVER = "#3a3178"
-SEL = "#4c3a8f"
+_HERE = os.path.dirname(os.path.abspath(__file__))
+ICON_PNG = os.path.join(_HERE, "assets", "icon.png")
+ICON_ICO = os.path.join(_HERE, "assets", "icon.ico")
 
 
-def apply_theme(root):
+def aplicar_icone(win):
+    """Define o icone da janela (e das proximas janelas) do ShortsEdit."""
+    try:
+        win._icone = tk.PhotoImage(file=ICON_PNG)
+        win.iconphoto(True, win._icone)
+    except Exception:
+        try:
+            win.iconbitmap(ICON_ICO)
+        except Exception:
+            pass
+
+# temas da interface (neon = roxo/rosa, azul = azulada, verde = verdeada)
+THEMES = {
+    "neon": {
+        "BG": "#120f2b", "PANEL": "#1a1640", "FIELD": "#0d0b22", "FG": "#ece9ff",
+        "MUTED": "#9a93c9", "BORDER": "#3a3170", "ACCENT": "#e94fb5",
+        "ACCENT_HOVER": "#ff6fc9", "ACCENT2": "#38d6e8", "BTN": "#2a2358",
+        "BTN_HOVER": "#3a3178", "SEL": "#4c3a8f",
+    },
+    "azul": {
+        "BG": "#0a1424", "PANEL": "#11223a", "FIELD": "#07101d", "FG": "#e8f2ff",
+        "MUTED": "#8ea8c9", "BORDER": "#274a73", "ACCENT": "#3fa9ff",
+        "ACCENT_HOVER": "#73c2ff", "ACCENT2": "#7fe3ff", "BTN": "#173253",
+        "BTN_HOVER": "#244a78", "SEL": "#2d5f9c",
+    },
+    "verde": {
+        "BG": "#0a1812", "PANEL": "#11261b", "FIELD": "#07130c", "FG": "#e8fff1",
+        "MUTED": "#8fb8a1", "BORDER": "#2b5a42", "ACCENT": "#39d98a",
+        "ACCENT_HOVER": "#66f0aa", "ACCENT2": "#8fe8c0", "BTN": "#173d2a",
+        "BTN_HOVER": "#24593e", "SEL": "#2d7a52",
+    },
+}
+UI_PREFS = os.path.join("meta", "ui.json")
+
+BG = THEMES["neon"]["BG"]
+PANEL = THEMES["neon"]["PANEL"]
+FIELD = THEMES["neon"]["FIELD"]
+FG = THEMES["neon"]["FG"]
+MUTED = THEMES["neon"]["MUTED"]
+BORDER = THEMES["neon"]["BORDER"]
+ACCENT = THEMES["neon"]["ACCENT"]
+ACCENT_HOVER = THEMES["neon"]["ACCENT_HOVER"]
+ACCENT2 = THEMES["neon"]["ACCENT2"]
+BTN = THEMES["neon"]["BTN"]
+BTN_HOVER = THEMES["neon"]["BTN_HOVER"]
+SEL = THEMES["neon"]["SEL"]
+
+
+def set_palette(name):
+    global BG, PANEL, FIELD, FG, MUTED, BORDER, ACCENT, ACCENT_HOVER, ACCENT2, BTN, BTN_HOVER, SEL
+    p = THEMES.get(name, THEMES["neon"])
+    BG, PANEL, FIELD, FG, MUTED = p["BG"], p["PANEL"], p["FIELD"], p["FG"], p["MUTED"]
+    BORDER, ACCENT, ACCENT_HOVER, ACCENT2 = p["BORDER"], p["ACCENT"], p["ACCENT_HOVER"], p["ACCENT2"]
+    BTN, BTN_HOVER, SEL = p["BTN"], p["BTN_HOVER"], p["SEL"]
+    return p
+
+
+def load_theme():
+    try:
+        with open(UI_PREFS, encoding="utf-8") as fp:
+            nome = json.load(fp).get("tema")
+        return nome if nome in THEMES else "neon"
+    except Exception:
+        return "neon"
+
+
+def save_theme(name):
+    try:
+        os.makedirs(os.path.dirname(UI_PREFS) or ".", exist_ok=True)
+        with open(UI_PREFS, "w", encoding="utf-8") as fp:
+            json.dump({"tema": name}, fp, indent=2)
+    except Exception:
+        pass
+
+
+def _recolor_tree(widget, mapping):
+    opts = ("bg", "fg", "background", "foreground", "selectbackground", "selectforeground",
+            "highlightbackground", "highlightcolor", "insertbackground", "activebackground",
+            "activeforeground")
+    try:
+        for opt in opts:
+            try:
+                cur = str(widget.cget(opt))
+            except Exception:
+                continue
+            novo = mapping.get(cur.lower())
+            if novo:
+                try:
+                    widget.configure(**{opt: novo})
+                except Exception:
+                    pass
+        if isinstance(widget, tk.Text):
+            for tag in widget.tag_names():
+                for opt in ("foreground", "background"):
+                    try:
+                        cur = str(widget.tag_cget(tag, opt))
+                    except Exception:
+                        continue
+                    novo = mapping.get(cur.lower())
+                    if novo:
+                        try:
+                            widget.tag_configure(tag, **{opt: novo})
+                        except Exception:
+                            pass
+    except Exception:
+        pass
+    for child in widget.winfo_children():
+        _recolor_tree(child, mapping)
+
+
+def apply_theme(root, _name=None):
     style = ttk.Style(root)
     style.theme_use("clam")
     style.configure(".", background=BG, foreground=FG, fieldbackground=FIELD,
@@ -44,12 +149,12 @@ def apply_theme(root):
     style.configure("Sub.TLabel", background=BG, foreground=MUTED, font=("Segoe UI", 9))
     style.configure("TLabelframe", background=PANEL, bordercolor=BORDER, relief="groove")
     style.configure("TLabelframe.Label", background=PANEL, foreground=ACCENT2, font=("Segoe UI", 10, "bold"))
-    style.configure("TButton", background=BTN, foreground=FG, bordercolor="#4a3d8f", padding=(8, 5))
+    style.configure("TButton", background=BTN, foreground=FG, bordercolor=BORDER, padding=(8, 5))
     style.map("TButton", background=[("active", BTN_HOVER)], foreground=[("disabled", MUTED)])
     style.configure("Accent.TButton", background=ACCENT, foreground=BG, font=("Segoe UI", 12, "bold"),
                     padding=(8, 8), borderwidth=0)
-    style.map("Accent.TButton", background=[("active", ACCENT_HOVER), ("disabled", "#5a3f63")],
-              foreground=[("disabled", "#2a2340")])
+    style.map("Accent.TButton", background=[("active", ACCENT_HOVER), ("disabled", MUTED)],
+              foreground=[("disabled", BG)])
     style.configure("TEntry", fieldbackground=FIELD, foreground=FG, insertcolor=FG,
                     selectbackground=SEL, selectforeground=FG)
     style.configure("TCombobox", fieldbackground=FIELD, background=PANEL, foreground=FG,
@@ -60,6 +165,12 @@ def apply_theme(root):
     style.map("TCheckbutton", background=[("active", PANEL)], indicatorcolor=[("selected", ACCENT)])
     style.configure("Vertical.TScrollbar", background=BTN, troughcolor=BG, bordercolor=BG,
                     arrowcolor=ACCENT2)
+    style.configure("TNotebook", background=BG, borderwidth=0)
+    style.configure("TNotebook.Tab", background=PANEL, foreground=MUTED, padding=(14, 7),
+                    bordercolor=BORDER, lightcolor=PANEL, darkcolor=PANEL)
+    style.map("TNotebook.Tab",
+              background=[("selected", SEL), ("active", BTN_HOVER)],
+              foreground=[("selected", FG), ("active", FG)])
     root.option_add("*TCombobox*Listbox.background", FIELD)
     root.option_add("*TCombobox*Listbox.foreground", FG)
     root.option_add("*TCombobox*Listbox.selectBackground", SEL)
@@ -86,7 +197,18 @@ def collect_videos():
         out.append((p, f"VIDEO  {os.path.basename(p)}" + (f"  |  {ttl[:50]}" if ttl else "")))
     for g in gen:
         txt = trecho_text(g)
-        out.append((g, f"TRECHO {os.path.basename(g)}" + (f"  |  {txt[:50]}" if txt else "")))
+        ttl = ""
+        j = os.path.splitext(g)[0] + ".json"
+        if os.path.isfile(j):
+            try:
+                with open(j, encoding="utf-8") as fp:
+                    v = json.load(fp).get("video")
+                if v:
+                    ttl = video_title(v) or ""
+            except Exception:
+                pass
+        rot = ttl or os.path.basename(g)
+        out.append((g, f"TRECHO {rot[:50]}" + (f"  |  {txt[:40]}" if txt else "")))
     return out
 
 
@@ -96,24 +218,47 @@ class App(tk.Tk):
         from . import paths
         self.paths = paths
         self.workdir = paths.init_workdir()
+        self.emoji_avatares = ensure_emoji_avatars()
         self.title("ShortsEdit - editor de videos para status")
         self.geometry("1000x870")
         self.minsize(900, 780)
         self.q = queue.Queue()
         self.busy = False
         self._done = False
+        self.tema_atual = load_theme()
+        set_palette(self.tema_atual)
         self.configure(bg=BG)
-        apply_theme(self)
+        apply_theme(self, self.tema_atual)
+        aplicar_icone(self)
 
-        top = ttk.Frame(self, padding=10)
-        top.pack(fill="both", expand=True)
-
-        hdr = ttk.Frame(top)
+        hdr = ttk.Frame(self, padding=(12, 10, 12, 6))
         hdr.pack(fill="x")
         ttk.Label(hdr, text="ShortsEdit", style="Header.TLabel").pack(side="left")
         ttk.Label(hdr, text="  editor de videos para status", style="Sub.TLabel").pack(side="left", pady=(10, 0))
-        ttk.Button(hdr, text="Assistente IA", command=self.open_ai).pack(side="right")
-        ttk.Button(hdr, text="Config. IA", command=self.open_settings).pack(side="right", padx=(0, 6))
+        ttk.Button(hdr, text="Config. IA", command=self.open_settings).pack(side="right")
+        ttk.Button(hdr, text="Contextos", command=self.open_contextos).pack(side="right", padx=(0, 6))
+        self.var_tema = tk.StringVar(value=self.tema_atual)
+        cb_tema = ttk.Combobox(hdr, textvariable=self.var_tema, values=tuple(THEMES),
+                               state="readonly", width=8)
+        cb_tema.pack(side="right", padx=(0, 6))
+        cb_tema.bind("<<ComboboxSelected>>", self.change_theme)
+        ttk.Label(hdr, text="Tema").pack(side="right", padx=(10, 4))
+
+        self.nb = ttk.Notebook(self)
+        self.nb.pack(fill="both", expand=True, padx=10, pady=(0, 10))
+        self.tab_frames = {}
+        for key, titulo in (("studio", "Studio"), ("ia", "Assistente IA"),
+                            ("roteiros", "Roteiros"), ("renders", "Renderizações"),
+                            ("sobre", "Sobre")):
+            frm = ttk.Frame(self.nb)
+            self.nb.add(frm, text=titulo)
+            self.tab_frames[key] = frm
+        self._tabs_built = {"studio": True}
+        self.nb.bind("<<NotebookTabChanged>>", self._on_tab)
+
+        tab_studio = self.tab_frames["studio"]
+        top = ttk.Frame(tab_studio, padding=10)
+        top.pack(fill="both", expand=True)
 
         bar_dir = ttk.Frame(top)
         bar_dir.pack(fill="x", pady=(6, 0))
@@ -136,6 +281,8 @@ class App(tk.Tk):
                                    relief="flat", font=("Segoe UI", 10))
         sb = ttk.Scrollbar(frm_files, orient="vertical", command=self.files_lb.yview)
         self.files_lb.configure(yscrollcommand=sb.set)
+        ttk.Button(frm_files, text="Editar tags do selecionado",
+                   command=self.editar_tags).pack(side="bottom", fill="x", pady=(4, 0))
         self.files_lb.pack(side="left", fill="both", expand=True)
         sb.pack(side="right", fill="y")
         self.entry_paths = []
@@ -152,6 +299,8 @@ class App(tk.Tk):
             ttk.Entry(frm_t, textvariable=var, width=8).pack(side="left", padx=(2, 12))
         ttk.Button(frm_t, text="Criar trecho (mp4 com letra)", command=self.on_criar_trecho).pack(
             side="left", padx=(8, 0))
+        ttk.Button(frm_t, text="Trechos (lote)...", command=self.open_trechos).pack(
+            side="left", padx=(6, 0))
 
         mid = ttk.Frame(top)
         mid.pack(fill="both", expand=True, pady=(6, 0))
@@ -162,12 +311,16 @@ class App(tk.Tk):
         self.var_mode = tk.StringVar(value="controlado")
         self.var_speed = tk.StringVar(value="0.8")
         self.var_split = tk.BooleanVar(value=False)
-        self.var_color = tk.StringVar(value="vivido")
+        self.var_color = tk.StringVar(value="auto")
         self.var_zoom = tk.StringVar(value="nenhum")
         self.var_frame = tk.StringVar(value="nenhuma")
-        self.var_style = tk.StringVar(value="padrao")
+        self.var_style = tk.StringVar(value="auto")
+        self.var_font = tk.StringVar(value="auto")
+        self.var_text_color = tk.StringVar(value="auto")
         self.var_texture = tk.StringVar(value="nenhuma")
-        self.var_anim = tk.StringVar(value="fade")
+        self.var_pos = tk.StringVar(value="auto")
+        self.var_orient = tk.StringVar(value="auto")
+        self.var_anim = tk.StringVar(value="auto")
         self.var_audio = tk.StringVar(value="original")
         self.var_cycle = tk.StringVar(value="nao")
         self.var_text = tk.StringVar(value="")
@@ -178,17 +331,32 @@ class App(tk.Tk):
             ("Modo", ttk.Combobox(frm_opt, textvariable=self.var_mode, values=("controlado", "aleatorio"),
                                     state="readonly", width=14)),
             ("Slow (0.5-2.0 / sem)", ttk.Entry(frm_opt, textvariable=self.var_speed, width=14)),
-            ("Filtro de cor", ttk.Combobox(frm_opt, textvariable=self.var_color, values=("nenhum",) + tuple(PRESETS),
+            ("Filtro de cor", ttk.Combobox(frm_opt, textvariable=self.var_color,
+                                           values=("auto", "nenhum") + tuple(PRESETS),
                                            state="readonly", width=14)),
             ("Zoom", ttk.Combobox(frm_opt, textvariable=self.var_zoom, values=("nenhum", "in", "pan"),
                                   state="readonly", width=14)),
             ("Moldura", ttk.Combobox(frm_opt, textvariable=self.var_frame, values=("nenhuma", "borda"),
                                      state="readonly", width=14)),
-            ("Estilo do texto", ttk.Combobox(frm_opt, textvariable=self.var_style, values=TEXT_STYLES,
+            ("Estilo do texto", ttk.Combobox(frm_opt, textvariable=self.var_style,
+                                             values=("auto",) + TEXT_STYLES,
                                              state="readonly", width=14)),
+            ("Fonte do texto", ttk.Combobox(frm_opt, textvariable=self.var_font,
+                                            values=("auto",) + TEXT_FONTS,
+                                            state="readonly", width=14)),
+            ("Cor do texto", ttk.Combobox(frm_opt, textvariable=self.var_text_color,
+                                          values=("auto",) + TEXT_COLORS,
+                                          state="readonly", width=14)),
+            ("Posicao do texto", ttk.Combobox(frm_opt, textvariable=self.var_pos,
+                                              values=("auto",) + TEXT_POSITIONS,
+                                              state="readonly", width=14)),
+            ("Orientacao do texto", ttk.Combobox(frm_opt, textvariable=self.var_orient,
+                                                 values=("auto",) + TEXT_ORIENTATIONS,
+                                                 state="readonly", width=14)),
             ("Textura", ttk.Combobox(frm_opt, textvariable=self.var_texture, values=("nenhuma", "grao", "luz"),
                                      state="readonly", width=14)),
-            ("Animacao do texto", ttk.Combobox(frm_opt, textvariable=self.var_anim, values=("fade", "slide"),
+            ("Animacao do texto", ttk.Combobox(frm_opt, textvariable=self.var_anim,
+                                               values=("auto",) + TEXT_ANIMS,
                                                state="readonly", width=14)),
             ("Estilo de audio", ttk.Combobox(frm_opt, textvariable=self.var_audio,
                                              values=("original",) + tuple(AUDIO_STYLES), state="readonly", width=14)),
@@ -198,16 +366,24 @@ class App(tk.Tk):
             ("Thumb", ttk.Combobox(frm_opt, textvariable=self.var_thumb,
                                    values=("nenhuma",) + tuple(available_thumbs()), state="readonly", width=24)),
         ]
+        per = (len(rows) + 1) // 2
         for i, (label, widget) in enumerate(rows):
-            ttk.Label(frm_opt, text=label).grid(row=i, column=0, sticky="w", pady=2)
-            widget.grid(row=i, column=1, sticky="w", padx=4)
+            col = (i // per) * 2
+            ttk.Label(frm_opt, text=label).grid(row=i % per, column=col, sticky="w", pady=2)
+            widget.grid(row=i % per, column=col + 1, sticky="w", padx=(4, 12))
         frm_av = ttk.Frame(frm_opt, style="Panel.TFrame")
-        frm_av.grid(row=len(rows), column=0, columnspan=2, sticky="we", pady=2)
+        frm_av.grid(row=per, column=0, columnspan=4, sticky="we", pady=2)
         ttk.Label(frm_av, text="Avatar").pack(side="left")
-        ttk.Entry(frm_av, textvariable=self.var_avatar, width=26).pack(side="left", padx=4)
+        ttk.Entry(frm_av, textvariable=self.var_avatar, width=18).pack(side="left", padx=4)
         ttk.Button(frm_av, text="...", width=3, command=self.pick_avatar).pack(side="left")
+        self.var_emoji_av = tk.StringVar(value="")
+        self.cb_emoji_av = ttk.Combobox(frm_av, textvariable=self.var_emoji_av,
+                                        values=("",) + tuple(self.emoji_avatares),
+                                        state="readonly", width=10)
+        self.cb_emoji_av.pack(side="left", padx=(4, 0))
+        self.cb_emoji_av.bind("<<ComboboxSelected>>", self.pick_emoji_avatar)
         ttk.Checkbutton(frm_opt, text="Split topo/baixo", variable=self.var_split).grid(
-            row=len(rows) + 1, column=0, columnspan=2, sticky="w", pady=2)
+            row=per + 1, column=0, columnspan=4, sticky="w", pady=2)
 
         frm_yt = ttk.LabelFrame(mid, text="4) YouTube (link)", padding=6)
         frm_yt.pack(side="left", fill="y", padx=(6, 0))
@@ -243,11 +419,61 @@ class App(tk.Tk):
         self.log.pack(fill="both", expand=False)
         self.after(100, self.drain)
 
-    def open_ai(self):
-        if getattr(self, "_ai_win", None) is not None and self._ai_win.winfo_exists():
-            self._ai_win.lift()
+    def select_tab(self, key):
+        frm = self.tab_frames.get(key)
+        if frm is not None:
+            self.nb.select(frm)
+            self._on_tab()
+
+    def _on_tab(self, _e=None):
+        try:
+            frm = self.nametowidget(self.nb.select())
+        except Exception:
             return
-        self._ai_win = AIWindow(self)
+        key = next((k for k, v in self.tab_frames.items() if v is frm), None)
+        if not key or self._tabs_built.get(key):
+            return
+        self._tabs_built[key] = True
+        if key == "ia":
+            self.ai_panel = AIPanel(frm, app=self)
+            self.ai_panel.pack(fill="both", expand=True)
+        elif key == "roteiros":
+            self.roteiros_panel = RoteirosPanel(frm, on_generate=self._gerar_roteiro_manual)
+            self.roteiros_panel.pack(fill="both", expand=True)
+        elif key == "renders":
+            self.renders_panel = RenderizacoesPanel(frm)
+            self.renders_panel.pack(fill="both", expand=True)
+        elif key == "sobre":
+            self.sobre_panel = AboutPanel(frm)
+            self.sobre_panel.pack(fill="both", expand=True)
+
+    def change_theme(self, _e=None):
+        novo = self.var_tema.get()
+        if novo == self.tema_atual:
+            return
+        old = THEMES.get(self.tema_atual, THEMES["neon"])
+        newp = set_palette(novo)
+        mapping = {old[k].lower(): newp[k] for k in old if k in newp}
+        _recolor_tree(self, mapping)
+        apply_theme(self, novo)
+        self.configure(bg=BG)
+        self.tema_atual = novo
+        save_theme(novo)
+
+    def open_contextos(self):
+        dlg = ContextosDialog(self)
+        self.wait_window(dlg)
+
+    def open_trechos(self):
+        w = getattr(self, "_trechos_win", None)
+        if w is not None and w.winfo_exists():
+            w.lift()
+            return
+        self._trechos_win = TrechosWindow(self)
+
+    def _gerar_roteiro_manual(self, plan):
+        self.select_tab("studio")
+        self.run_bg(lambda: print("mix gerado ->", render_plan(plan)))
 
     def refresh_dir_label(self):
         self.dir_var.set(f"Pasta de trabalho: {os.getcwd()}")
@@ -263,6 +489,8 @@ class App(tk.Tk):
             messagebox.showerror("ShortsEdit", f"Nao consegui usar a pasta:\n{e}")
             return
         self.workdir = wd
+        self.emoji_avatares = ensure_emoji_avatars()
+        self.cb_emoji_av.configure(values=("",) + tuple(self.emoji_avatares))
         self.refresh_dir_label()
         self.refresh_files()
 
@@ -287,9 +515,17 @@ class App(tk.Tk):
         self._cfg_win = SettingsDialog(self)
 
     def pick_avatar(self):
-        p = filedialog.askopenfilename(filetypes=[("Imagem", "*.png *.jpg *.jpeg *.webp"), ("Todos", "*.*")])
+        self.emoji_avatares = ensure_emoji_avatars()
+        p = filedialog.askopenfilename(
+            initialdir=EMOJI_AVATAR_DIR if os.path.isdir(EMOJI_AVATAR_DIR) else os.getcwd(),
+            filetypes=[("Imagem", "*.png *.jpg *.jpeg *.webp"), ("Todos", "*.*")])
         if p:
             self.var_avatar.set(p)
+
+    def pick_emoji_avatar(self, event=None):
+        nome = self.var_emoji_av.get()
+        if nome in self.emoji_avatares:
+            self.var_avatar.set(self.emoji_avatares[nome])
 
     def refresh_files(self):
         self.files_lb.delete(0, "end")
@@ -300,6 +536,33 @@ class App(tk.Tk):
 
     def selected(self):
         return [self.entry_paths[i] for i in self.files_lb.curselection()]
+
+    def editar_tags(self):
+        sel = self.selected()
+        if not sel:
+            messagebox.showinfo("ShortsEdit", "Selecione um video na lista.")
+            return
+        from tkinter import simpledialog
+        from . import tags as tagsmod
+        dados = tagsmod.carregar()
+        for path in sel:
+            nome = os.path.basename(path)
+            if is_trecho_mp4(path):
+                nome = f"{os.path.basename(os.path.dirname(path))}/{nome}"
+            atual = tagsmod.tags_para(path, dados)
+            novo = simpledialog.askstring(
+                "Tags de ambientacao",
+                f"Hashtags para {nome} (ex.: #abertura #comedia #acao #romantico):",
+                initialvalue=" ".join(atual), parent=self)
+            if novo is None:
+                continue
+            lista = tagsmod.normalizar_tags(novo.replace(",", " ").split())
+            if lista:
+                dados[nome] = lista
+            else:
+                dados.pop(nome, None)
+        tagsmod.salvar(dados)
+        self.log_line("tags salvas em meta/tags.json")
 
     def log_line(self, s):
         self.q.put(s)
@@ -427,7 +690,9 @@ class App(tk.Tk):
             "mode": self.var_mode.get(), "start": self.var_start.get(), "end": self.var_end.get(),
             "fade": self.var_fade.get(), "speed": self.var_speed.get(), "split": self.var_split.get(),
             "color": self.var_color.get(), "zoom": self.var_zoom.get(), "frame": self.var_frame.get(),
-            "style": self.var_style.get(), "texture": self.var_texture.get(),
+            "style": self.var_style.get(), "font": self.var_font.get(),
+            "text_color": self.var_text_color.get(), "texture": self.var_texture.get(),
+            "pos": self.var_pos.get(), "orient": self.var_orient.get(),
             "anim": self.var_anim.get(), "audio": self.var_audio.get(),
             "cycle": self.var_cycle.get(), "text": self.var_text.get(),
             "thumb": self.var_thumb.get(), "avatar": self.var_avatar.get(),
@@ -473,8 +738,15 @@ class App(tk.Tk):
             return
         url = self.var_link.get().strip()
         if not url:
-            messagebox.showwarning("ShortsEdit", "Informe o link do YouTube.")
-            return
+            from . import links
+            info = links.obter(files[0])
+            if info and info.get("url"):
+                url = info["url"]
+                self.var_link.set(url)
+                self.log_line(f"link salvo em meta/links.json: {url} ({info.get('title', '')})")
+            else:
+                messagebox.showwarning("ShortsEdit", "Informe o link do YouTube.")
+                return
         self._save_cookies_cfg()
         self.run_bg(lambda: self.do_lyrics(files[0], url))
 
@@ -533,7 +805,11 @@ class App(tk.Tk):
                 zoom=None if data["zoom"] == "nenhum" else data["zoom"],
                 frame=None if data["frame"] == "nenhuma" else data["frame"],
                 text_style=data["style"],
+                text_font=data["font"],
+                text_color=data["text_color"],
                 texture=None if data["texture"] == "nenhuma" else data["texture"],
+                text_pos=data["pos"],
+                text_orient=data["orient"],
                 text_anim=data["anim"],
                 audio_style=None if data["audio"] == "original" else data["audio"],
                 text=str(data["text"]).strip() or None,
@@ -543,6 +819,7 @@ class App(tk.Tk):
                 cycle=random_effect_cycle() if cyc != "nao" else None,
                 cycle_every=float(cyc) if cyc != "nao" else 15.0,
             )
+            resolver_texto_efeito(rec, contexto_dos_arquivos(files), tem_letra=has_trecho)
             recipes = [(rec, "")]
         if len(clips) == 1:
             stem = os.path.splitext(os.path.basename(clips[0][0]))[0][:30].strip()
@@ -583,12 +860,25 @@ class App(tk.Tk):
         from . import lyrics as lyr
         from .ytmeta import fetch as yt_fetch, save_record
         rec = yt_fetch(url)
+        titulo_link = rec.get("title") or ""
+        bate, motivo = lyr.conferir_titulo(src, titulo_link, rec.get("id") or lyr.youtube_id(url))
+        if bate is False:
+            raise ValueError(f"link nao parece ser deste video: {motivo}. "
+                             "Confira se selecionou o arquivo certo ou use o link do video.")
+        if bate is None:
+            self.log_line(f"aviso: {motivo}; seguindo com a letra de '{titulo_link}'")
+        from . import links
+        links.registrar_rec(rec, arquivo=src)
         save_record(rec)
         dur = probe_duration(src)
-        res = lyr.find_and_save(f"{rec.get('title') or ''} {rec.get('channel') or ''}".strip(), duration=dur)
+        res = lyr.find_and_save(f"{titulo_link} {rec.get('channel') or ''}".strip(), duration=dur)
         if not res:
             raise ValueError("letra nao encontrada")
-        self.log_line(f"letra: {res['record'].get('artistName')} - {res['record'].get('trackName')}")
+        rotulo_letra = f"{res['record'].get('artistName') or ''} - {res['record'].get('trackName') or ''}".strip(" -")
+        if lyr.titulos_batem(titulo_link, rotulo_letra) is False:
+            raise ValueError(f"a letra encontrada ('{rotulo_letra}') nao bate com o titulo do link "
+                             f"('{titulo_link}')")
+        self.log_line(f"letra: {rotulo_letra}")
         if not res["lrc"]:
             raise ValueError("sem letra sincronizada para gerar trechos")
         ttl = video_title(src)
@@ -772,30 +1062,683 @@ class SettingsDialog(tk.Toplevel):
         with open(self.ai.CONFIG_PATH, "w", encoding="utf-8") as fp:
             json.dump(cfg, fp, ensure_ascii=False, indent=2)
         self.status.set(f"salvo em {self.ai.CONFIG_PATH} (ativo: {active})")
-        win = getattr(self.app, "_ai_win", None)
-        if win is not None and win.winfo_exists():
-            win.reload()
+        painel = getattr(self.app, "ai_panel", None)
+        if painel is not None and painel.winfo_exists():
+            painel.reload()
 
 
-class AIWindow(tk.Toplevel):
+class RoteirosPanel(ttk.Frame):
+    """Historico de roteiros gerados pela IA, para gerar manualmente depois."""
+
+    def __init__(self, master, on_generate=None):
+        super().__init__(master)
+        self.on_generate = on_generate
+        self.itens = []
+
+        hdr = ttk.Frame(self, padding=10)
+        hdr.pack(fill="x")
+        ttk.Label(hdr, text="Historico de roteiros", style="Header.TLabel",
+                  font=("Segoe UI", 15, "bold")).pack(side="left")
+        ttk.Button(hdr, text="Abrir pasta", command=self.abrir_pasta).pack(side="right")
+        ttk.Button(hdr, text="Atualizar", command=self.reload).pack(side="right", padx=(0, 6))
+
+        lista_frame = ttk.Frame(self, padding=(10, 0))
+        lista_frame.pack(fill="both", expand=True)
+        self.lista = tk.Listbox(lista_frame, bg=FIELD, fg=FG, selectbackground=SEL,
+                                selectforeground=FG, highlightthickness=1, highlightbackground=BORDER,
+                                highlightcolor=ACCENT2, relief="flat", font=("Segoe UI", 10))
+        scroll = ttk.Scrollbar(lista_frame, orient="vertical", command=self.lista.yview)
+        self.lista.configure(yscrollcommand=scroll.set)
+        self.lista.pack(side="left", fill="both", expand=True)
+        scroll.pack(side="right", fill="y")
+        self.lista.bind("<<ListboxSelect>>", self.on_select)
+
+        self.preview = tk.Text(self, height=11, state="disabled", wrap="word", bg=FIELD, fg=FG,
+                               selectbackground=SEL, selectforeground=FG, highlightthickness=1,
+                               highlightbackground=BORDER, highlightcolor=ACCENT2, relief="flat",
+                               font=("Consolas", 9), padx=8, pady=6)
+        self.preview.pack(fill="x", padx=10, pady=6)
+
+        bar = ttk.Frame(self, padding=10)
+        bar.pack(fill="x")
+        ttk.Button(bar, text="Gerar mix selecionado", style="Accent.TButton",
+                   command=self.gerar).pack(side="left")
+        ttk.Button(bar, text="Editar selecionado", command=self.editar).pack(side="left", padx=(6, 0))
+        ttk.Button(bar, text="Excluir selecionado", command=self.excluir).pack(side="left", padx=(6, 0))
+
+        self.status_var = tk.StringVar(value="")
+        ttk.Label(self, textvariable=self.status_var, style="Sub.TLabel").pack(anchor="w", padx=12, pady=(0, 8))
+        self.reload()
+
+    def reload(self, select=None):
+        self.itens = roteiros.listar()
+        self.lista.delete(0, "end")
+        for r in self.itens:
+            amb = " ".join(r["ambientacao"])
+            resumo = "texto .md" if r.get("tipo") == "md" else f"{r['n_clipes']} clipe(s)"
+            self.lista.insert("end", f"{r['criado_em']} | {r['titulo'][:34]} | {resumo}"
+                                     + (f" | {amb}" if amb else ""))
+        self.preview.configure(state="normal")
+        self.preview.delete("1.0", "end")
+        self.preview.configure(state="disabled")
+        if self.itens:
+            self.status_var.set(f"{len(self.itens)} roteiro(s) em {roteiros.DIR}")
+        else:
+            self.status_var.set("Nenhum roteiro salvo ainda. Peca um mix ao assistente IA.")
+        if select is not None and 0 <= select < len(self.itens):
+            self.lista.selection_set(select)
+            self.mostrar(select)
+
+    def selecionado(self):
+        sel = self.lista.curselection()
+        return sel[0] if sel else None
+
+    def on_select(self, _e=None):
+        i = self.selecionado()
+        if i is not None:
+            self.mostrar(i)
+
+    def mostrar(self, i):
+        from .ai import describe_plan
+        r = self.itens[i]
+        try:
+            if r.get("tipo") == "md":
+                with open(r["path"], encoding="utf-8") as fp:
+                    texto = fp.read()
+            else:
+                plan = roteiros.carregar(r["path"])
+                texto = describe_plan(plan)
+        except Exception as e:
+            texto = f"erro ao ler roteiro: {e}"
+        cabecalho = f"Arquivo: {r['path']}\nCriado em: {r['criado_em']}\n"
+        if r["pedido"]:
+            cabecalho += f"Pedido: {r['pedido']}\n"
+        self.preview.configure(state="normal")
+        self.preview.delete("1.0", "end")
+        self.preview.insert("end", cabecalho + "\n" + texto)
+        self.preview.configure(state="disabled")
+
+    def gerar(self):
+        i = self.selecionado()
+        if i is None:
+            self.status_var.set("Selecione um roteiro na lista.")
+            return
+        if not self.on_generate:
+            self.status_var.set("Geracao manual indisponivel nesta janela.")
+            return
+        r = self.itens[i]
+        if r.get("tipo") == "md":
+            messagebox.showinfo("ShortsEdit", "Roteiro textual (.md): use como guia para criar/baixar "
+                                              "trechos e ambientes; ele nao gera mix direto.")
+            return
+        try:
+            plan = roteiros.carregar(r["path"])
+        except Exception as e:
+            messagebox.showerror("ShortsEdit", f"Nao consegui ler o roteiro:\n{e}")
+            return
+        conflitos = plan.get("conflitos") or []
+        if conflitos:
+            resp = messagebox.askyesnocancel(
+                "ShortsEdit",
+                f"CONFLITO GRAVE de ambientacao no roteiro '{r['titulo']}':\n- "
+                + "\n- ".join(conflitos)
+                + "\n\nSim = gerar mesmo assim\nNao = editar este roteiro\n"
+                  "Cancelar = voltar (pode excluir)")
+            if resp is None:
+                return
+            if resp is False:
+                self.editar()
+                return
+        elif not messagebox.askyesno("ShortsEdit", f"Gerar o mix '{r['titulo']}' agora?"):
+            return
+        self.status_var.set("Gerando mix...")
+        self.on_generate(plan)
+
+    def editar(self):
+        i = self.selecionado()
+        if i is None:
+            self.status_var.set("Selecione um roteiro na lista.")
+            return
+        r = self.itens[i]
+        is_md = r.get("tipo") == "md"
+        try:
+            if is_md:
+                with open(r["path"], encoding="utf-8") as fp:
+                    inicial = fp.read()
+            else:
+                plan = roteiros.carregar(r["path"])
+                inicial = json.dumps(plan, ensure_ascii=False, indent=2)
+        except Exception as e:
+            messagebox.showerror("ShortsEdit", f"Nao consegui ler o roteiro:\n{e}")
+            return
+        dlg = tk.Toplevel(self)
+        dlg.title(f"Editar roteiro - {r['titulo']}")
+        dlg.geometry("640x560")
+        dlg.configure(bg=BG)
+        dlg.transient(self.winfo_toplevel())
+        txt = tk.Text(dlg, wrap="none", bg=FIELD, fg=FG, insertbackground=FG,
+                      selectbackground=SEL, selectforeground=FG, highlightthickness=1,
+                      highlightbackground=BORDER, highlightcolor=ACCENT2, relief="flat",
+                      font=("Consolas", 9), padx=8, pady=6)
+        txt.pack(fill="both", expand=True, padx=8, pady=(8, 4))
+        txt.insert("1.0", inicial)
+        bar = ttk.Frame(dlg, padding=8)
+        bar.pack(fill="x")
+
+        def salvar():
+            if is_md:
+                try:
+                    with open(r["path"], "w", encoding="utf-8") as fp:
+                        fp.write(txt.get("1.0", "end").rstrip() + "\n")
+                except Exception as e:
+                    messagebox.showerror("ShortsEdit", f"Nao consegui salvar:\n{e}")
+                    return
+                dlg.destroy()
+                self.reload(select=i)
+                return
+            try:
+                novo = json.loads(txt.get("1.0", "end"))
+            except Exception as e:
+                messagebox.showerror("ShortsEdit", f"JSON invalido:\n{e}")
+                return
+            if not isinstance(novo, dict) or not isinstance(novo.get("clipes"), list):
+                messagebox.showerror("ShortsEdit", "O JSON precisa ser um objeto com a lista 'clipes'.")
+                return
+            try:
+                with open(r["path"], encoding="utf-8") as fp:
+                    data = json.load(fp)
+                pedido = ""
+                if isinstance(data, dict) and isinstance(data.get("plano"), dict):
+                    pedido = data.get("pedido") or ""
+                    data["plano"] = novo
+                    data["titulo"] = str(novo.get("titulo") or data.get("titulo") or "roteiro")
+                    data["ambientacao"] = list(novo.get("ambientacao") or data.get("ambientacao") or [])
+                else:
+                    data = novo
+                from . import tags
+                conflitos = tags.conflitos_do_plano(novo, pedido)
+                if conflitos:
+                    novo["conflitos"] = conflitos
+                else:
+                    novo.pop("conflitos", None)
+                with open(r["path"], "w", encoding="utf-8") as fp:
+                    json.dump(data, fp, ensure_ascii=False, indent=2)
+            except Exception as e:
+                messagebox.showerror("ShortsEdit", f"Nao consegui salvar:\n{e}")
+                return
+            dlg.destroy()
+            self.reload(select=i)
+
+        ttk.Button(bar, text="Salvar", style="Accent.TButton", command=salvar).pack(side="left")
+        ttk.Button(bar, text="Cancelar", command=dlg.destroy).pack(side="left", padx=(6, 0))
+        dlg.grab_set()
+        self.wait_window(dlg)
+
+    def excluir(self):
+        i = self.selecionado()
+        if i is None:
+            self.status_var.set("Selecione um roteiro na lista.")
+            return
+        r = self.itens[i]
+        if not messagebox.askyesno("ShortsEdit", f"Excluir o roteiro '{r['titulo']}' do historico?"):
+            return
+        try:
+            os.remove(r["path"])
+        except OSError as e:
+            messagebox.showerror("ShortsEdit", f"Nao consegui excluir:\n{e}")
+            return
+        self.reload(select=i if i < len(self.itens) - 1 else None)
+
+    def abrir_pasta(self):
+        os.makedirs(roteiros.DIR, exist_ok=True)
+        from . import paths
+        paths.open_path(roteiros.DIR)
+
+
+class TrechosWindow(tk.Toplevel):
+    """Catalogo de trechos: gera por tempo/cena em lote, filtra, rotula e renderiza."""
+
     def __init__(self, master):
         super().__init__(master)
-        self.title("ShortsEdit IA - assistente criativo")
-        self.geometry("860x600")
-        self.minsize(640, 420)
+        self.app = master
+        self.title("ShortsEdit - trechos")
+        self.geometry("960x680")
+        self.minsize(780, 520)
         self.configure(bg=BG)
+        self.itens = []
+
+        frm_g = ttk.LabelFrame(
+            self, text="Gerar trechos em lote (usa os videos selecionados na janela principal)",
+            padding=6)
+        frm_g.pack(fill="x", padx=10, pady=(10, 0))
+        self.var_modo = tk.StringVar(value="tempo")
+        ttk.Label(frm_g, text="Modo").grid(row=0, column=0, sticky="w")
+        ttk.Combobox(frm_g, textvariable=self.var_modo, values=("tempo", "cenas"),
+                     state="readonly", width=8).grid(row=0, column=1, padx=(4, 10))
+        self.var_dur = tk.StringVar(value="8")
+        self.var_passo = tk.StringVar(value="8")
+        self.var_ini = tk.StringVar(value="0")
+        col = 2
+        for label, var, w in (("Duracao (s)", self.var_dur, 6),
+                              ("Passo (s)", self.var_passo, 6),
+                              ("Inicio (s)", self.var_ini, 6)):
+            ttk.Label(frm_g, text=label).grid(row=0, column=col, sticky="w", padx=(6, 0))
+            ttk.Entry(frm_g, textvariable=var, width=w).grid(row=0, column=col + 1, padx=(4, 0))
+            col += 2
+        ttk.Button(frm_g, text="Gerar em lote", style="Accent.TButton",
+                   command=self.gerar_lote).grid(row=0, column=col, padx=(14, 0))
+
+        frm_f = ttk.Frame(self, padding=(10, 6))
+        frm_f.pack(fill="x")
+        ttk.Label(frm_f, text="Filtrar (video, texto ou tag)").pack(side="left")
+        self.var_filtro = tk.StringVar(value="")
+        ent = ttk.Entry(frm_f, textvariable=self.var_filtro, width=34)
+        ent.pack(side="left", padx=(6, 0))
+        ent.bind("<KeyRelease>", lambda _e: self.reload())
+        ttk.Button(frm_f, text="Atualizar", command=self.reload).pack(side="right")
+        ttk.Button(frm_f, text="Selecionar video todo",
+                   command=self.selecionar_video).pack(side="right", padx=(0, 6))
+
+        frm_l = ttk.Frame(self, padding=(10, 0))
+        frm_l.pack(fill="both", expand=True)
+        self.lista = tk.Listbox(frm_l, selectmode="extended", bg=FIELD, fg=FG,
+                                selectbackground=SEL, selectforeground=FG, highlightthickness=1,
+                                highlightbackground=BORDER, highlightcolor=ACCENT2, relief="flat",
+                                font=("Segoe UI", 10))
+        scroll = ttk.Scrollbar(frm_l, orient="vertical", command=self.lista.yview)
+        self.lista.configure(yscrollcommand=scroll.set)
+        self.lista.pack(side="left", fill="both", expand=True)
+        scroll.pack(side="right", fill="y")
+        self.lista.bind("<<ListboxSelect>>", self.on_select)
+
+        self.preview = tk.Text(self, height=5, state="disabled", wrap="word", bg=FIELD, fg=FG,
+                               selectbackground=SEL, selectforeground=FG, highlightthickness=1,
+                               highlightbackground=BORDER, highlightcolor=ACCENT2, relief="flat",
+                               font=("Consolas", 9), padx=8, pady=4)
+        self.preview.pack(fill="x", padx=10, pady=6)
+
+        bar = ttk.Frame(self, padding=(10, 4))
+        bar.pack(fill="x")
+        ttk.Button(bar, text="Renderizar selecionados", style="Accent.TButton",
+                   command=self.renderizar).pack(side="left")
+        ttk.Button(bar, text="Unir selecionados (1 mp4)", command=self.unir).pack(
+            side="left", padx=(6, 0))
+        ttk.Button(bar, text="Rotular selecionados", command=self.rotular).pack(
+            side="left", padx=(6, 0))
+        ttk.Button(bar, text="Excluir selecionados", command=self.excluir).pack(
+            side="left", padx=(6, 0))
+        ttk.Button(bar, text="Abrir pasta", command=self.abrir_pasta).pack(side="right")
+
+        self.status_var = tk.StringVar(value="")
+        ttk.Label(self, textvariable=self.status_var, style="Sub.TLabel").pack(
+            anchor="w", padx=12, pady=(0, 8))
+        self.reload()
+
+    def reload(self):
+        from . import tags
+        dados = tags.carregar()
+        q = self.var_filtro.get().strip().lower()
+        self.lista.delete(0, "end")
+        self.itens = []
+        for r in available_trechos():
+            tgs = tags.tags_para(r["_path"], dados)
+            texto = str(r.get("text") or "").replace("\n", " ")
+            orig = r.get("origem") or "letra"
+            titulo = video_title(r.get("video") or "") or os.path.basename(str(r.get("video") or ""))
+            label = (f"{titulo[:30]} | "
+                     f"{float(r.get('start', 0)):g}-{float(r.get('end', 0)):g}s | {orig} | "
+                     f"{texto[:40]}" + (f" | {' '.join(tgs)}" if tgs else ""))
+            if q and q not in label.lower():
+                continue
+            self.itens.append(r)
+            self.lista.insert("end", label)
+        self.preview.configure(state="normal")
+        self.preview.delete("1.0", "end")
+        self.preview.configure(state="disabled")
+        self.status_var.set(f"{len(self.itens)} trecho(s) em {TRECHOS}/ - "
+                            f"selecione videos na janela principal para gerar")
+
+    def selecionados(self):
+        return [self.itens[i] for i in self.lista.curselection()]
+
+    def on_select(self, _e=None):
+        from . import tags
+        sel = self.selecionados()
+        if not sel:
+            return
+        r = sel[0]
+        tgs = tags.tags_para(r["_path"], tags.carregar())
+        mp4 = os.path.splitext(r["_path"])[0] + ".mp4"
+        titulo = video_title(r.get("video") or "") or os.path.basename(str(r.get("video") or ""))
+        info = (f"Titulo: {titulo}\n"
+                f"Arquivo: {r.get('video')}\n"
+                f"Tempo: {r.get('start')} - {r.get('end')}s | origem: {r.get('origem') or 'letra'} | "
+                f"mp4: {'sim' if os.path.isfile(mp4) else 'nao'}\n"
+                f"Tags: {' '.join(tgs) or '-'}\n"
+                f"Texto: {r.get('text') or '-'}")
+        self.preview.configure(state="normal")
+        self.preview.delete("1.0", "end")
+        self.preview.insert("end", info)
+        self.preview.configure(state="disabled")
+
+    def _wait_reload(self, msg):
+        if self.app.busy:
+            self.after(300, lambda: self._wait_reload(msg))
+            return
+        self.reload()
+        self.status_var.set(msg)
+
+    def gerar_lote(self):
+        if self.app.busy:
+            return
+        files = [p for p in self.app.selected() if not is_trecho_mp4(p) and os.path.isfile(p)]
+        if not files:
+            messagebox.showwarning("ShortsEdit", "Selecione um ou mais videos na janela principal (secao 1).")
+            return
+        try:
+            dur = float(str(self.var_dur.get()).replace(",", "."))
+            passo = float(str(self.var_passo.get()).replace(",", "."))
+            ini = float(str(self.var_ini.get()).replace(",", "."))
+        except ValueError:
+            messagebox.showerror("ShortsEdit", "Duracao/passo/inicio precisam ser numeros.")
+            return
+        if dur <= 0 or passo <= 0 or ini < 0:
+            messagebox.showerror("ShortsEdit", "Use duracao e passo > 0 e inicio >= 0.")
+            return
+        usar_cenas = self.var_modo.get() == "cenas"
+
+        def work():
+            for f in files:
+                folder, n = make_trechos_tempo(f, dur=dur, passo=passo, inicio=ini,
+                                               usar_cenas=usar_cenas)
+                print(f"{os.path.basename(f)}: {n} trecho(s) -> {folder}")
+
+        self.app.run_bg(work)
+        self.status_var.set("Gerando trechos em lote...")
+        self.after(300, lambda: self._wait_reload("Trechos gerados."))
+
+    def renderizar(self):
+        if self.app.busy:
+            return
+        sel = self.selecionados()
+        if not sel:
+            self.status_var.set("Selecione um ou mais trechos.")
+            return
+
+        def work():
+            for r in sel:
+                print("renderizando", os.path.basename(r["_path"]))
+                render_trecho_mp4([r])
+
+        self.app.run_bg(work)
+        self.status_var.set("Renderizando trechos...")
+        self.after(300, lambda: self._wait_reload("Trechos renderizados."))
+
+    def unir(self):
+        if self.app.busy:
+            return
+        sel = self.selecionados()
+        if len(sel) < 2:
+            self.status_var.set("Selecione 2+ trechos do mesmo video para unir.")
+            return
+        if len({os.path.basename(str(r.get("video") or "")) for r in sel}) > 1:
+            messagebox.showwarning("ShortsEdit", "Selecione trechos do mesmo video para unir.")
+            return
+        sel = sorted(sel, key=lambda r: float(r.get("start", 0)))
+        self.app.run_bg(lambda: render_trecho_mp4(sel))
+        self.status_var.set("Unindo trechos...")
+        self.after(300, lambda: self._wait_reload("Trecho unido gerado."))
+
+    def selecionar_video(self):
+        sel = self.selecionados()
+        if not sel:
+            self.status_var.set("Selecione um trecho para escolher o video.")
+            return
+        vid = os.path.basename(str(sel[0].get("video") or ""))
+        self.lista.selection_clear(0, "end")
+        n = 0
+        for i, r in enumerate(self.itens):
+            if os.path.basename(str(r.get("video") or "")) == vid:
+                self.lista.selection_set(i)
+                n += 1
+        self.status_var.set(f"{n} trecho(s) selecionado(s) do video.")
+
+    def rotular(self):
+        sel = self.selecionados()
+        if not sel:
+            self.status_var.set("Selecione um ou mais trechos.")
+            return
+        from tkinter import simpledialog
+        from . import tags
+        dados = tags.carregar()
+        atual = tags.tags_para(sel[0]["_path"], dados)
+        titulo = video_title(sel[0].get("video") or "") or os.path.basename(
+            str(sel[0].get("video") or ""))
+        novo = simpledialog.askstring(
+            "Rotular trechos",
+            f"Hashtags para {len(sel)} trecho(s) de '{titulo[:40]}'\n"
+            f"(ex.: #abertura #comedia #acao #emocional):",
+            initialvalue=" ".join(atual), parent=self)
+        if novo is None:
+            return
+        lista = tags.normalizar_tags(novo.replace(",", " ").split())
+        for r in sel:
+            folder = os.path.basename(os.path.dirname(r["_path"]))
+            stem = os.path.splitext(os.path.basename(r["_path"]))[0]
+            key = f"{folder}/{stem}.mp4"
+            if lista:
+                dados[key] = lista
+            else:
+                dados.pop(key, None)
+        tags.salvar(dados)
+        self.reload()
+        self.status_var.set(f"Tags aplicadas em {len(sel)} trecho(s).")
+
+    def excluir(self):
+        sel = self.selecionados()
+        if not sel:
+            self.status_var.set("Selecione um ou mais trechos.")
+            return
+        if not messagebox.askyesno("ShortsEdit", f"Excluir {len(sel)} trecho(s) (json/mp4/txt)?"):
+            return
+        for r in sel:
+            base = os.path.splitext(r["_path"])[0]
+            for ext in (".json", ".mp4", ".txt"):
+                try:
+                    if os.path.isfile(base + ext):
+                        os.remove(base + ext)
+                except OSError:
+                    pass
+        self.reload()
+        self.status_var.set("Trechos excluidos.")
+        self.app.refresh_files()
+
+    def abrir_pasta(self):
+        os.makedirs(TRECHOS, exist_ok=True)
+        from . import paths
+        paths.open_path(TRECHOS)
+
+
+class RenderizacoesPanel(ttk.Frame):
+    """Aba com os videos ja renderizados em out/ para abrir/reproduzir."""
+
+    def __init__(self, master):
+        super().__init__(master)
+        self.paths_list = []
+        hdr = ttk.Frame(self, padding=(12, 10))
+        hdr.pack(fill="x")
+        ttk.Label(hdr, text="Renderizacoes", style="Header.TLabel",
+                  font=("Segoe UI", 15, "bold")).pack(side="left")
+        ttk.Button(hdr, text="Abrir pasta", command=self.abrir_pasta).pack(side="right")
+        ttk.Button(hdr, text="Atualizar", command=self.reload).pack(side="right", padx=(0, 6))
+        ttk.Button(hdr, text="Reproduzir selecionado", style="Accent.TButton",
+                   command=self.abrir).pack(side="right", padx=(0, 6))
+        frm = ttk.Frame(self, padding=(12, 0))
+        frm.pack(fill="both", expand=True)
+        self.lista = tk.Listbox(frm, bg=FIELD, fg=FG, selectbackground=SEL, selectforeground=FG,
+                                highlightthickness=1, highlightbackground=BORDER,
+                                highlightcolor=ACCENT2, relief="flat", font=("Segoe UI", 10))
+        scroll = ttk.Scrollbar(frm, orient="vertical", command=self.lista.yview)
+        self.lista.configure(yscrollcommand=scroll.set)
+        self.lista.pack(side="left", fill="both", expand=True)
+        scroll.pack(side="right", fill="y")
+        self.lista.bind("<Double-Button-1>", lambda _e: self.abrir())
+        self.status_var = tk.StringVar(value="")
+        ttk.Label(self, textvariable=self.status_var, style="Sub.TLabel").pack(
+            anchor="w", padx=12, pady=(6, 8))
+        self.reload()
+
+    def reload(self):
+        self.lista.delete(0, "end")
+        self.paths_list = []
+        base = "out"
+        arquivos = []
+        if os.path.isdir(base):
+            for root, _dirs, files in os.walk(base):
+                for f in files:
+                    if f.lower().endswith(".mp4"):
+                        p = os.path.join(root, f)
+                        arquivos.append((os.path.getmtime(p), p))
+        arquivos.sort(reverse=True)
+        for mtime, p in arquivos:
+            self.paths_list.append(p)
+            mb = os.path.getsize(p) / (1024 * 1024)
+            self.lista.insert("end", f"{os.path.relpath(p, base)} | {mb:.1f} MB | "
+                                     f"{time.strftime('%d/%m %H:%M', time.localtime(mtime))}")
+        self.status_var.set(f"{len(self.paths_list)} renderizacao(oes) em out/")
+
+    def selecionado(self):
+        sel = self.lista.curselection()
+        return self.paths_list[sel[0]] if sel and sel[0] < len(self.paths_list) else None
+
+    def abrir(self):
+        p = self.selecionado()
+        if not p:
+            self.status_var.set("Selecione um video renderizado.")
+            return
+        from . import paths
+        paths.open_path(p)
+
+    def abrir_pasta(self):
+        os.makedirs("out", exist_ok=True)
+        from . import paths
+        paths.open_path("out")
+
+
+class AboutPanel(ttk.Frame):
+    """Aba Sobre com resumo, versao, licenca e links do projeto."""
+
+    def __init__(self, master):
+        super().__init__(master)
+        from . import __version__
+        frm = ttk.Frame(self, padding=16)
+        frm.pack(fill="both", expand=True)
+        ttk.Label(frm, text="ShortsEdit", style="Header.TLabel",
+                  font=("Segoe UI", 20, "bold")).pack(anchor="w")
+        ttk.Label(frm, text="Editor de videos para status (9:16, 1080x1920)",
+                  style="Sub.TLabel").pack(anchor="w", pady=(0, 2))
+        ttk.Label(frm, text=f"Versao {__version__}", style="Sub.TLabel").pack(
+            anchor="w", pady=(0, 10))
+        texto = (
+            "Corta e monta clipes verticais com FFmpeg: slow, split, filtros de cor por ambiente,\n"
+            "texto animado, molduras, thumb, avatar (inclusive emojis), transicoes e mixagem.\n\n"
+            "Destaques:\n"
+            "  - Trechos em lote por letra, tempo ou deteccao de cena, com tags e filtros\n"
+            "  - Roteiros executaveis e roteiros textuais .md por funcao narrativa (IA)\n"
+            "  - Tags de ambiente, regiao e funcao narrativa + contextos de rede social\n"
+            "  - Cores e avatares de emoji por ambiente; conflitos de ambientacao avisados\n"
+            "  - Downloads do YouTube/Instagram com cookies e conferencia de titulo/letra\n\n"
+            "Feito em Python + Tkinter + FFmpeg (Pillow, yt-dlp).\n"
+            "Licenca MIT (c) 2026 Hiseg-dev."
+        )
+        box = tk.Text(frm, width=72, height=15, bg=FIELD, fg=FG, relief="flat", wrap="word",
+                      highlightthickness=1, highlightbackground=BORDER, font=("Segoe UI", 10),
+                      padx=10, pady=8)
+        box.insert("1.0", texto)
+        box.configure(state="disabled")
+        box.pack(fill="both", expand=True)
+        bar = ttk.Frame(frm)
+        bar.pack(fill="x", pady=(10, 0))
+        ttk.Button(bar, text="GitHub", command=lambda: webbrowser.open(
+            "https://github.com/Hiseg-dev/ShortsEdit")).pack(side="left")
+        ttk.Button(bar, text="Abrir README", command=self.abrir_readme).pack(side="left", padx=(6, 0))
+
+    def abrir_readme(self):
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        p = os.path.join(root, "README.md")
+        if os.path.isfile(p):
+            if os.name == "nt":
+                os.startfile(p)
+            else:
+                webbrowser.open("file://" + p)
+
+
+class ContextosDialog(tk.Toplevel):
+    """Edita as ambientacoes preferidas de cada rede social (orientacao nao bloqueante)."""
+
+    def __init__(self, master):
+        super().__init__(master)
+        self.title("Contextos de rede social")
+        self.configure(bg=BG)
+        try:
+            self.transient(master.winfo_toplevel())
+        except Exception:
+            pass
+        dados = contextos.carregar()
+        ttk.Label(self, text="Ambientacoes por rede (separe por espaco ou virgula; uma ou mais):",
+                  style="Sub.TLabel").pack(anchor="w", padx=12, pady=(10, 4))
+        frm = ttk.Frame(self, padding=10)
+        frm.pack(fill="both", expand=True)
+        self.vars = {}
+        for i, (key, nome) in enumerate(contextos.REDES.items()):
+            ttk.Label(frm, text=nome).grid(row=i, column=0, sticky="w", pady=3)
+            var = tk.StringVar(value=" ".join(dados["redes"].get(key) or []))
+            self.vars[key] = var
+            ttk.Entry(frm, textvariable=var, width=46).grid(row=i, column=1, sticky="w", padx=6)
+        bar = ttk.Frame(self, padding=10)
+        bar.pack(fill="x")
+        ttk.Button(bar, text="Salvar", style="Accent.TButton", command=self.salvar).pack(side="left")
+        ttk.Button(bar, text="Cancelar", command=self.destroy).pack(side="left", padx=(6, 0))
+        ttk.Label(self, text="Nao bloqueante: apenas direciona a IA; o pedido do usuario sempre vale.",
+                  style="Sub.TLabel").pack(anchor="w", padx=12, pady=(0, 8))
+        self.grab_set()
+
+    def salvar(self):
+        from . import tags
+        dados = contextos.carregar()
+        for key, var in self.vars.items():
+            dados["redes"][key] = tags.normalizar_tags(var.get().replace(",", " ").split())
+        contextos.salvar(dados)
+        self.destroy()
+
+
+class AIPanel(ttk.Frame):
+    def __init__(self, master, app=None):
+        super().__init__(master)
+        self.app = app
         self.q = queue.Queue()
         self.pending = False
         self.pending_kind = None
         from . import ai
         self.ai = ai
         self.messages = None
-        hdr = ttk.Frame(self, padding=10)
+        hdr = ttk.Frame(self, padding=(12, 10, 12, 4))
         hdr.pack(fill="x")
         ttk.Label(hdr, text="Assistente IA", style="Header.TLabel",
                   font=("Segoe UI", 15, "bold")).pack(side="left")
         ttk.Button(hdr, text="Recarregar contexto", command=self.reload).pack(side="right")
         ttk.Button(hdr, text="Pedir mix", style="Accent.TButton", command=self.ask_mix).pack(side="right", padx=(0, 6))
+        ttk.Button(hdr, text="Roteiros salvos", command=self.open_historico).pack(side="right", padx=(0, 6))
+        ttk.Button(hdr, text="Roteiro .md", command=self.ask_roteiro_md).pack(side="right", padx=(0, 6))
+        ttk.Button(hdr, text="Contextos...", command=self.open_contextos).pack(side="right", padx=(0, 6))
+        ativa = contextos.rede_ativa()
+        self.var_rede = tk.StringVar(value=contextos.REDES.get(ativa, "livre"))
+        cb = ttk.Combobox(hdr, textvariable=self.var_rede,
+                          values=("livre",) + tuple(contextos.REDES.values()),
+                          state="readonly", width=10)
+        cb.pack(side="right", padx=(0, 4))
+        cb.bind("<<ComboboxSelected>>", self.on_rede)
+        ttk.Label(hdr, text="Rede").pack(side="right", padx=(4, 0))
         self.status_var = tk.StringVar(value="")
         ttk.Label(self, textvariable=self.status_var, style="Sub.TLabel").pack(anchor="w", padx=12)
         self.chat = tk.Text(self, state="disabled", wrap="word", bg=FIELD, fg=FG, insertbackground=FG,
@@ -820,6 +1763,16 @@ class AIWindow(tk.Toplevel):
         self.chat.insert("end", text + "\n\n", tag)
         self.chat.see("end")
         self.chat.configure(state="disabled")
+
+    def _rede_key(self):
+        return contextos.KEY_POR_NOME.get(self.var_rede.get(), "livre")
+
+    def on_rede(self, _e=None):
+        contextos.set_rede_ativa(self._rede_key())
+
+    def open_contextos(self):
+        dlg = ContextosDialog(self)
+        self.winfo_toplevel().wait_window(dlg)
 
     def reload(self):
         try:
@@ -846,21 +1799,40 @@ class AIWindow(tk.Toplevel):
         self.btn.configure(state="disabled")
         msgs = list(self.messages)
 
-        # Short confirmations like "Pode criar" / "gera o mix" execute the plan
-        # instead of just chatting another suggestion.
+        # Pedidos de roteiro/mix ("crie um roteiro de 120 segundos...") geram o
+        # plano JSON executavel em vez de so conversar; confirmacoes curtas
+        # ("Pode criar" / "gera o mix") reaproveitam a ultima sugestao da conversa.
+        pedido_roteiro = self.ai.pedido_de_roteiro(text)
         confirm = bool(re.search(
             r"\b(pode (criar|montar|gerar)|cri[ae] (o |esse )?mix|mont[ae] (o |esse )?mix|"
             r"ger[ae] (o |esse )?mix|execut[ae]|manda ver|faz (o |esse )?mix|bora)\b",
             text, re.I)) and bool(self.messages[1:-1])
-        if confirm:
-            self.pending_kind = "plan"
-            req = ("Monte o roteiro executavel do mix combinando a ultima sugestao "
-                   "da conversa com este pedido do usuario: " + text)
+        if pedido_roteiro or confirm:
             hist = list(self.messages[1:-1])
+            rede = self._rede_key()
+            if pedido_roteiro and re.search(
+                    r"\.md\b|markdown|textual|por fun(?:c|ç)[aã]o|por funcao", text, re.I):
+                self.pending_kind = "md"
+
+                def work_md():
+                    try:
+                        self.q.put(("md", self.ai.gerar_roteiro_md(text, history=hist, rede=rede)))
+                    except Exception as e:
+                        self.q.put(("err", str(e)))
+
+                threading.Thread(target=work_md, daemon=True).start()
+                self.after(150, self._poll)
+                return
+            self.pending_kind = "plan"
+            if pedido_roteiro:
+                req = text
+            else:
+                req = ("Monte o roteiro executavel do mix combinando a ultima sugestao "
+                       "da conversa com este pedido do usuario: " + text)
 
             def work_plan():
                 try:
-                    self.q.put(("plan", self.ai.plan_mix(req, history=hist)))
+                    self.q.put(("plan", self.ai.plan_mix(req, history=hist, rede=rede)))
                 except Exception as e:
                     self.q.put(("err", str(e)))
 
@@ -892,17 +1864,63 @@ class AIWindow(tk.Toplevel):
         self.pending_kind = "plan"
         self.btn.configure(state="disabled")
         hist = list(self.messages[1:])
+        rede = self._rede_key()
 
         def work():
             try:
-                self.q.put(("plan", self.ai.plan_mix(req, history=hist)))
+                self.q.put(("plan", self.ai.plan_mix(req, history=hist, rede=rede)))
             except Exception as e:
                 self.q.put(("err", str(e)))
 
         threading.Thread(target=work, daemon=True).start()
         self.after(150, self._poll)
 
+    def ask_roteiro_md(self):
+        if self.pending or self.messages is None:
+            return
+        from tkinter import simpledialog
+        req = simpledialog.askstring(
+            "Roteiro (.md)",
+            "Tema/objetivo dos trechos (ex.: trilhas de games por funcao narrativa):", parent=self)
+        if req is None:
+            return
+        req = req.strip() or "Monte um roteiro por funcao narrativa usando as fontes locais."
+        self.append("voce (roteiro .md): " + req, "user")
+        self.pending = True
+        self.pending_kind = "md"
+        self.btn.configure(state="disabled")
+        hist = list(self.messages[1:])
+        rede = self._rede_key()
+
+        def work():
+            try:
+                self.q.put(("md", self.ai.gerar_roteiro_md(req, history=hist, rede=rede)))
+            except Exception as e:
+                self.q.put(("err", str(e)))
+
+        threading.Thread(target=work, daemon=True).start()
+        self.after(150, self._poll)
+
+    def open_historico(self):
+        if self.app is not None:
+            self.app.select_tab("roteiros")
+        else:
+            RoteirosPanel(self, on_generate=self._gerar_do_historico).pack(fill="both", expand=True)
+
+    def _gerar_do_historico(self, plan):
+        if self.pending:
+            messagebox.showinfo("ShortsEdit", "Aguarde a tarefa atual terminar.")
+            return
+        from .ai import describe_plan
+        desc = describe_plan(plan)
+        if not messagebox.askyesno("ShortsEdit", "Gerar este mix agora?\n\n" + desc[:700]):
+            return
+        self.append("voce (historico): gerar roteiro " + str(plan.get("titulo") or ""), "user")
+        self._start_mix(plan)
+
     def _start_mix(self, plan):
+        if self.app is not None:
+            self.app.select_tab("ia")
         self.pending = True
         self.pending_kind = "mix"
         self.btn.configure(state="disabled")
@@ -933,8 +1951,27 @@ class AIWindow(tk.Toplevel):
         elif kind == "plan":
             desc = self.ai.describe_plan(data)
             self.append("ia (plano do mix):\n" + desc, "ia")
-            if messagebox.askyesno("ShortsEdit", "Gerar este mix agora?\n\n" + desc[:700]):
+            if data.get("_roteiro"):
+                self.append("roteiro salvo no historico: " + data["_roteiro"], "ia")
+            conflitos = data.get("conflitos") or []
+            if conflitos:
+                resp = messagebox.askyesnocancel(
+                    "ShortsEdit",
+                    "CONFLITO GRAVE de ambientacao:\n- " + "\n- ".join(conflitos)
+                    + "\n\nSim = gerar mesmo assim\nNao = abrir Roteiros (editar/excluir)\n"
+                      "Cancelar = parar")
+                if resp is None:
+                    return
+                if resp is False:
+                    self.open_historico()
+                    return
                 self._start_mix(data)
+            elif messagebox.askyesno("ShortsEdit", "Gerar este mix agora?\n\n" + desc[:700]):
+                self._start_mix(data)
+        elif kind == "md":
+            texto, caminho = data
+            self.append("ia (roteiro .md):\n" + texto, "ia")
+            self.append("roteiro .md salvo: " + caminho, "ia")
         elif kind == "mixdone":
             self.append("ia: mix gerado -> " + data, "ia")
         else:

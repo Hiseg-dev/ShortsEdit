@@ -1,6 +1,8 @@
 import json
+import math
 import os
 import re
+import subprocess
 import sys
 
 try:
@@ -50,6 +52,26 @@ def safe_name(stem):
     return "".join(c if c.isalnum() or c in " -_" else "_" for c in stem).strip()[:50] or "video"
 
 
+def video_title(path):
+    stem = os.path.splitext(os.path.basename(str(path)))[0]
+    vid = stem.split("_")[0]
+    j = os.path.join("meta", "youtube", vid + ".json")
+    if os.path.isfile(j):
+        try:
+            with open(j, encoding="utf-8") as fp:
+                return json.load(fp).get("title")
+        except Exception:
+            return None
+    return None
+
+
+def titulo_curto(video):
+    ttl = video_title(video)
+    if ttl:
+        return safe_name(ttl.split(" - ", 1)[-1])[:50].strip() or safe_name(ttl)
+    return safe_name(os.path.splitext(os.path.basename(video))[0])
+
+
 def make_trechos(video, lrc, offset=0.0, folder_name=None):
     entries = parse_lrc(lrc)
     if entries and offset:
@@ -57,9 +79,11 @@ def make_trechos(video, lrc, offset=0.0, folder_name=None):
     if not entries:
         raise ValueError(f"nenhuma linha com tempo em {lrc}")
     dur_video = probe_duration(video)
-    folder = os.path.join(OUT, safe_name(folder_name or os.path.splitext(os.path.basename(video))[0]))
+    folder = _trecho_folder(video, folder_name)
     os.makedirs(folder, exist_ok=True)
     for f in os.listdir(folder):
+        if f.startswith(("tempo_", "cena_", "manual_")):
+            continue
         if f.endswith((".json", ".mp4", ".txt")):
             os.remove(os.path.join(folder, f))
 
@@ -70,10 +94,119 @@ def make_trechos(video, lrc, offset=0.0, folder_name=None):
         if end - t < 1.2 or t >= dur_video:
             continue
         n += 1
-        rec = {"video": video, "start": round(t, 2), "end": round(end, 2), "text": txt, "lrc": lrc}
+        rec = {"video": video, "start": round(t, 2), "end": round(end, 2), "text": txt, "lrc": lrc,
+               "origem": "letra"}
         name = f"{n:02d}_{int(t // 60):02d}m{int(t % 60):02d}s.json"
         with open(os.path.join(folder, name), "w", encoding="utf-8") as fp:
             json.dump(rec, fp, ensure_ascii=False, indent=2)
+    return folder, n
+
+
+def _trecho_folder(video, folder_name=None):
+    return os.path.join(OUT, safe_name(folder_name) if folder_name else titulo_curto(video))
+
+
+def _limpar_prefixo(folder, prefixo):
+    if not os.path.isdir(folder):
+        return
+    for f in os.listdir(folder):
+        if f.startswith(prefixo):
+            try:
+                os.remove(os.path.join(folder, f))
+            except OSError:
+                pass
+
+
+def _escrever_trechos(video, segmentos, prefixo, origem, folder_name=None):
+    folder = _trecho_folder(video, folder_name)
+    os.makedirs(folder, exist_ok=True)
+    _limpar_prefixo(folder, prefixo)
+    n = 0
+    for s, e in segmentos:
+        if e - s < 0.5:
+            continue
+        n += 1
+        rec = {"video": video, "start": round(s, 2), "end": round(e, 2), "text": "",
+               "lrc": "", "origem": origem}
+        name = f"{prefixo}{n:02d}_{int(s // 60):02d}m{int(s % 60):02d}s.json"
+        with open(os.path.join(folder, name), "w", encoding="utf-8") as fp:
+            json.dump(rec, fp, ensure_ascii=False, indent=2)
+    return folder, n
+
+
+def _segmentos_de_cortes(cortes, dur, min_dur, max_dur):
+    pontos = [0.0]
+    for c in sorted(cortes):
+        if c - pontos[-1] >= min_dur and dur - c >= min_dur * 0.5:
+            pontos.append(c)
+    pontos.append(dur)
+    segs = []
+    for a, b in zip(pontos, pontos[1:]):
+        n = max(1, math.ceil((b - a) / max_dur))
+        passo = (b - a) / n
+        for k in range(n):
+            s = a + k * passo
+            e = b if k == n - 1 else a + (k + 1) * passo
+            if e - s >= max(0.5, min_dur * 0.5):
+                segs.append((s, e))
+    return segs
+
+
+def detectar_cenas(video, limiar=0.35, duracao=None):
+    """Tempos (s) de mudanca de cena detectados pelo FFmpeg (showinfo)."""
+    cmd = ["ffmpeg", "-hide_banner", "-i", video, "-an",
+           "-vf", f"select='gt(scene,{limiar})',showinfo", "-f", "null", "-"]
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
+        stderr = proc.stderr or ""
+    except Exception:
+        stderr = ""
+    dur = duracao if duracao is not None else probe_duration(video)
+    cortes = []
+    for m in re.finditer(r"pts_time:([0-9.]+)", stderr):
+        t = float(m.group(1))
+        if 0.0 < t < dur:
+            cortes.append(t)
+    return sorted(set(cortes))
+
+
+def make_trechos_tempo(video, dur=8.0, passo=None, inicio=0.0, fim=None,
+                       usar_cenas=False, folder_name=None):
+    """Gera trechos por tempo (intervalos fixos ou por cena) sem depender de letra."""
+    dur_video = probe_duration(video)
+    dur = max(1.0, float(dur or 8.0))
+    if usar_cenas:
+        cortes = detectar_cenas(video, duracao=dur_video)
+        segs = _segmentos_de_cortes(cortes, dur_video, min_dur=2.0, max_dur=dur)
+        return _escrever_trechos(video, segs, "cena_", "cena", folder_name)
+    inicio = max(0.0, float(inicio or 0.0))
+    fim = min(float(fim), dur_video) if fim is not None else dur_video
+    passo = max(1.0, float(passo or dur))
+    segs = []
+    t = inicio
+    while t < fim - 0.5:
+        e = min(t + dur, fim)
+        if e - t >= 0.5:
+            segs.append((t, e))
+        t += passo
+    return _escrever_trechos(video, segs, "tempo_", "tempo", folder_name)
+
+
+def make_trechos_manual(video, faixas, folder_name=None):
+    """Cria trechos a partir de faixas [(inicio, fim[, texto]), ...]."""
+    validas = [f for f in faixas if len(f) >= 2 and float(f[1]) - float(f[0]) >= 0.5]
+    segs = [(float(f[0]), float(f[1])) for f in validas]
+    folder, n = _escrever_trechos(video, segs, "manual_", "manual", folder_name)
+    if n:
+        folder_files = sorted(f for f in os.listdir(folder) if f.startswith("manual_") and f.endswith(".json"))
+        for rec_file, faixa in zip(folder_files, validas):
+            if len(faixa) >= 3 and str(faixa[2]).strip():
+                p = os.path.join(folder, rec_file)
+                with open(p, encoding="utf-8") as fp:
+                    rec = json.load(fp)
+                rec["text"] = str(faixa[2]).strip()
+                with open(p, "w", encoding="utf-8") as fp:
+                    json.dump(rec, fp, ensure_ascii=False, indent=2)
     return folder, n
 
 

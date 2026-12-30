@@ -2,7 +2,9 @@ import json
 import os
 import random
 
-from .editor import AUDIO_STYLES, PRESETS, TEXT_STYLES, make_placeholder_avatar, render
+from .editor import (AUDIO_STYLES, PRESETS, TEXT_ANIMS, TEXT_COLORS, TEXT_FONTS,
+                     TEXT_ORIENTATIONS, TEXT_POSITIONS, TEXT_STYLES, make_placeholder_avatar,
+                     render)
 from .trechos import safe_name
 
 VIDEO = os.path.join("videos", "FloyyMenor, Cris MJ - Gata Only (Video Oficial).mp4")
@@ -58,11 +60,15 @@ def random_recipe(thumbs=None):
         color=random.choice([None] + list(PRESETS)),
         text=text,
         text_style=random.choice(TEXT_STYLES) if text else "padrao",
+        text_font=random.choice(TEXT_FONTS) if text else "arial",
+        text_color=random.choice(TEXT_COLORS) if text else "branco",
+        text_pos=random.choice(TEXT_POSITIONS),
+        text_orient=random.choice(TEXT_ORIENTATIONS),
         avatar=AVATAR if random.random() < 0.6 else None,
         zoom=random.choice([None, "in", "pan"]),
         frame=random.choice([None, "borda"]),
         texture=random.choice([None, "grao", "luz"]),
-        text_anim=random.choice(["fade", "slide"]),
+        text_anim=random.choice(["surgir", "rolar", "descer", "subir", "fade"]),
         audio_style=random.choice([None] + list(AUDIO_STYLES)),
         thumb=random.choice(thumbs) if thumbs and random.random() < 0.4 else None,
     )

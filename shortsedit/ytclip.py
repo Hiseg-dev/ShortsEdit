@@ -166,6 +166,11 @@ def download_clip(url, start, end, rec=None, full=False):
         data[os.path.basename(out)] = thumb
         with open(THUMB_MAP, "w", encoding="utf-8") as fp:
             json.dump(data, fp, ensure_ascii=False, indent=2)
+    try:
+        from . import links
+        links.registrar_rec(rec, arquivo=out)
+    except Exception:
+        pass
     return out
 
 

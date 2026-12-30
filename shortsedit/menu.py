@@ -39,7 +39,7 @@ def _enable_ansi():
         return False
 
 
-ANSI = sys.stdout.isatty() and _enable_ansi()
+ANSI = bool(sys.stdout and sys.stdout.isatty() and _enable_ansi())
 
 
 def col(s, code):

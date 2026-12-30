@@ -3,6 +3,10 @@
 __pycache__/
 *.pyc
 
+# build
+/build/
+/dist/
+
 # config local com token de API
 ai_config.json
 

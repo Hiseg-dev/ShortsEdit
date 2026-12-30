@@ -324,11 +324,23 @@ e qual esta ativo:
   `base`, `fade`), que o editor renderiza clipe a clipe e mixa com crossfade
   (`editor.render_plan`); no CLI use `/mix <pedido>`
 
-## Build
+## Build (executavel Windows)
 
-O codigo nao depende da pasta de dados, entao empacotar com PyInstaller (ex.:
-`pyinstaller --windows --name ShortsEdit --collect-all yt_dlp` apontando para um entrypoint que
-chame `shortsedit.gui.main`) funciona mantendo FFmpeg como dependencia externa no PATH.
+```powershell
+.\build.bat
+```
+
+O script garante o `.venv`, instala o PyInstaller se faltar e usa `ShortsEdit.spec` para gerar
+`dist\ShortsEdit.exe` (onefile, com icone `shortsedit/assets/icon.ico`, `yt_dlp` e `shortsedit/assets`
+embutidos). O entrypoint e `shortsedit_gui.py`. Tambem da para rodar direto:
+
+```powershell
+.venv\Scripts\python.exe -m PyInstaller --noconfirm --clean ShortsEdit.spec
+```
+
+FFmpeg/FFprobe continuam como dependencia externa no PATH. Os dados ficam em
+`Documents\ShortsEdit` (ou `SHORTSEDIT_WORKDIR`), fora do executavel. `build/` e `dist/` ficam no
+`.gitignore`.
 
 ## Repositorio
 

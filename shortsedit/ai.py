@@ -88,7 +88,8 @@ def active(cfg=None):
 
 def _duration(path):
     try:
-        out = subprocess.check_output(
+        from .winutil import check_output
+        out = check_output(
             ["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", path],
             text=True, timeout=20)
         return float(out.strip())

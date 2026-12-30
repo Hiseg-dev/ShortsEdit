@@ -55,7 +55,8 @@ def compact(path, maxrate="1800k"):
         "-maxrate", maxrate, "-bufsize", "3600k",
         "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart", tmp,
     ]
-    subprocess.run(cmd, check=True)
+    from .winutil import run as run_hidden
+    run_hidden(cmd, check=True)
     os.replace(tmp, path)
 
 

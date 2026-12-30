@@ -8,7 +8,8 @@ THUMBS = os.path.join(META, "thumbs")
 
 
 def probe(path):
-    out = subprocess.check_output(
+    from .winutil import check_output
+    out = check_output(
         ["ffprobe", "-v", "error", "-print_format", "json", "-show_format", "-show_streams", path],
         text=True,
     )
@@ -64,7 +65,8 @@ def main():
         rec = meta_for(f)
         t = min(3.0, rec["duration_s"] * 0.25)
         thumb = os.path.join(THUMBS, name + ".jpg")
-        subprocess.run(
+        from .winutil import run as run_hidden
+        run_hidden(
             ["ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
              "-ss", f"{t:.2f}", "-i", f, "-frames:v", "1", "-vf", "scale=480:-2", thumb],
             check=True,
@@ -73,7 +75,7 @@ def main():
         rec["lyrics_srt"] = None
         if rec["subtitles"]:
             srt = os.path.join(META, name + ".srt")
-            subprocess.run(
+            run_hidden(
                 ["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-i", f, "-map", "0:s:0", srt],
                 check=True,
             )

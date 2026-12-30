@@ -117,7 +117,8 @@ THUMB_POS = ((1080 - THUMB_SIZE[0]) // 2, 210)
 
 
 def probe_duration(path):
-    out = subprocess.check_output(
+    from .winutil import check_output
+    out = check_output(
         ["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", path],
         text=True,
     )
@@ -1164,5 +1165,6 @@ def render_clips(clips, out, speed=1.0, split=False, color=None, text=None, avat
             "-t", f"{total:.3f}", "-movflags", "+faststart",
             out,
         ]
-        subprocess.run(cmd, check=True)
+        from .winutil import run as run_hidden
+        run_hidden(cmd, check=True)
     print(f"  -> {out} ({total:.1f}s)")

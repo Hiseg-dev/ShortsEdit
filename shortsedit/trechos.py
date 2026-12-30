@@ -157,7 +157,8 @@ def detectar_cenas(video, limiar=0.35, duracao=None):
     cmd = ["ffmpeg", "-hide_banner", "-i", video, "-an",
            "-vf", f"select='gt(scene,{limiar})',showinfo", "-f", "null", "-"]
     try:
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
+        from .winutil import run as run_hidden
+        proc = run_hidden(cmd, capture_output=True, text=True, timeout=600)
         stderr = proc.stderr or ""
     except Exception:
         stderr = ""

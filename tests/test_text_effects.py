@@ -146,6 +146,55 @@ class TestTextEffects(unittest.TestCase):
         self.assertEqual(editor._norm_plan_value("cards", "sim"), True)
         self.assertEqual(editor._norm_plan_value("cards", "nao"), False)
 
+    def test_render_plan_usa_fundo_broll(self):
+        old = os.getcwd()
+        with tempfile.TemporaryDirectory() as td:
+            os.chdir(td)
+            os.makedirs("videos")
+            open(os.path.join("videos", "rap.mp4"), "w").close()
+            open(os.path.join("videos", "broll.mp4"), "w").close()
+            orig_probe, orig_render, orig_comp = (editor.probe_duration,
+                                                  editor.render_clips, editor._compor_fundo)
+            comp, render = {}, {}
+
+            def fake_comp(src, start, length, fundo, fundo_ini, out):
+                comp.update(src=src, start=start, length=length, fundo=fundo,
+                            fundo_ini=fundo_ini)
+                open(out, "w").close()
+                return out
+
+            def fake_render(clips, out, **kw):
+                if kw.get("text") == "Cena":
+                    render["clips"] = clips
+                open(out, "w").close()
+
+            editor.probe_duration = lambda p: 10.0
+            editor.render_clips = fake_render
+            editor._compor_fundo = fake_comp
+            try:
+                plan = {"titulo": "x", "ambientacao": ["#fundo"], "clipes": [
+                    {"fonte": "videos/rap.mp4", "inicio": 0, "fim": 5, "texto": "Cena",
+                     "fundo": "videos/broll.mp4", "fundo_inicio": 2}]}
+                editor.render_plan(plan, out=os.path.join(td, "out.mp4"))
+                self.assertEqual(comp.get("fundo"), "videos/broll.mp4")
+                self.assertEqual(comp.get("fundo_ini"), 2)
+                self.assertEqual(comp.get("length"), 5.0)
+                self.assertNotEqual(render["clips"][0][0], "videos/rap.mp4")
+            finally:
+                editor.probe_duration, editor.render_clips, editor._compor_fundo = (
+                    orig_probe, orig_render, orig_comp)
+                os.chdir(old)
+
+    def test_marca_dagua_png(self):
+        with tempfile.TemporaryDirectory() as td:
+            p = os.path.join(td, "wm.png")
+            editor.make_watermark_png(p, "@meucanal")
+            self.assertTrue(os.path.isfile(p))
+            self.assertGreater(os.path.getsize(p), 500)
+            self.assertEqual(editor._norm_plan_value("watermark", "@meucanal"), "@meucanal")
+            self.assertIsNone(editor._norm_plan_value("watermark", "nenhum"))
+            self.assertEqual(editor._norm_plan_value("watermark", "Meu Canal"), "Meu Canal")
+
     def test_avatares_emoji(self):
         with tempfile.TemporaryDirectory() as td:
             paths = editor.ensure_emoji_avatars(td)

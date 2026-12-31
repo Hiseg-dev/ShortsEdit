@@ -65,7 +65,8 @@ class Workspace:
                         st = os.stat(p)
                     except OSError:
                         continue
-                    self.arquivos[rel] = {"conteudo": txt, "mtime": st.st_mtime, "hash": _hash(txt)}
+                    self.arquivos[rel] = {"conteudo": txt, "mtime": st.st_mtime,
+                                          "size": st.st_size, "hash": _hash(txt)}
             self.dirty = False
             return len(self.arquivos)
 
@@ -116,7 +117,8 @@ class Workspace:
             with open(p, "w", encoding="utf-8") as fp:
                 fp.write(conteudo)
             st = os.stat(p)
-            self.arquivos[rel] = {"conteudo": conteudo, "mtime": st.st_mtime, "hash": _hash(conteudo)}
+            self.arquivos[rel] = {"conteudo": conteudo, "mtime": st.st_mtime,
+                                  "size": st.st_size, "hash": _hash(conteudo)}
             self._evento("escrita", rel, anterior, _hash(conteudo), origem)
             self.dirty = True
             return p
@@ -139,7 +141,8 @@ class Workspace:
                     except OSError:
                         continue
                     item = self.arquivos.get(rel)
-                    if item is None or abs(st.st_mtime - item.get("mtime", 0)) > 0.001:
+                    if (item is None or abs(st.st_mtime - item.get("mtime", 0)) > 0.001
+                            or st.st_size != item.get("size", -1)):
                         try:
                             with open(p, encoding="utf-8", errors="replace") as fp:
                                 txt = fp.read()
@@ -152,7 +155,8 @@ class Workspace:
                         elif h != item.get("hash"):
                             self._evento("alterado", rel, item.get("hash"), h, "externo")
                             mudou = True
-                        self.arquivos[rel] = {"conteudo": txt, "mtime": st.st_mtime, "hash": h}
+                        self.arquivos[rel] = {"conteudo": txt, "mtime": st.st_mtime,
+                                              "size": st.st_size, "hash": h}
             for rel in list(self.arquivos):
                 if rel not in vistos:
                     self._evento("removido", rel, self.arquivos[rel].get("hash"), None, "externo")

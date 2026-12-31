@@ -140,7 +140,8 @@ validado/reenviado ao modelo se misturar ambientes.
 
 Alem das etiquetas de ambiente, existem rotulos de **contexto regional/cultural**
 (`#latino`, `#brasileiro`, `#europeu`, `#estadunidense`, `#asiatico`, `#africano`,
-`#internacional`, `#misto`) e de **funcao narrativa** para trechos
+`#internacional`, `#misto`), de **cena de fundo** (`#fundo`, `#broll`, `#background`,
+`#aesthetic`, `#vibe`) e de **funcao narrativa** para trechos
 (`#abertura`, `#comedia`, `#transicao`, `#acao`, `#emocional`, `#encerramento`), todos com
 varias variacoes reconhecidas. Na GUI, **Editar tags do selecionado** (janela principal) e
 **Rotular selecionados** (janela Trechos) aplicam as etiquetas em lote.
@@ -202,6 +203,88 @@ Para migrar arquivos antigos nomeados por id:
 A migracao renomeia videos, `.srt`, metadados/thumbs e atualiza `links.json`, `tags.json`,
 `thumbs_map.json`, `trechos/*.json` e `meta/roteiros/*.json`; antes cria um backup em
 `meta/backup_nomes_<data>.zip`.
+
+## Cena de fundo (B-roll) pela IA
+
+Nos roteiros, um clipe pode incluir `"fundo": "videos/broll.mp4"` (e opcional `"fundo_inicio"`):
+o visual do B-roll (video/imagem, em loop se curto) roda por tras do AUDIO do clipe principal.
+A IA recebe as tags `#fundo/#broll/#aesthetic/#vibe` dos videos e, quando o pedido citar cena de
+fundo/B-roll (ou para cobrir um trecho musical), escolhe uma fonte local ou sugere baixar com
+tempo de corte em `sugestoes_download`.
+
+## Videobook (mbook) para Kwai (~5 min)
+
+Modulo `shortsedit/mbook.py`: cria `mbook/<projeto>/` com `roteiro.json`, `roteiro.md`,
+`audio/` (narracao TTS via System.Speech), `cortes/` (um mp4 por cena) e `final/` (mp4
+concatenado). Cada cena tem texto narrado, fundo (video/imagem em loop), `fundo_inicio` e
+`volume_fundo` em % (o audio do fundo entra mixado em XX% com a narracao em 100%).
+
+```powershell
+.venv\Scripts\python.exe -m shortsedit.mbook novo --titulo "Minha Historia" --texto roteiro.txt `
+  --fundo videos/broll.mp4 --volume 20 --alvo 300 --cortes --final
+```
+
+O texto e dividido automaticamente em cenas (~22s por cena; ~4000-4500 chars para ~5 min) e
+cada narracao e gerada por TTS (`voz` opcional). Pelo Assistente IA, a ferramenta `mbook_criar`
+faz o mesmo (com `"renderizar": true` gera cortes+final). Aviso se a duracao total ficar
+>15% fora do alvo.
+
+**TTS**: usa `edge-tts` (vozes neurais pt-BR, ex.: `pt-BR-FranciscaNeural`, `pt-BR-AntonioNeural`,
+mp3) quando instalado; se falhar/offline cai para `System.Speech` do Windows (wav). Dependencia
+em `requirements.txt` (`edge-tts`).
+
+**Marca de informacao**: cada cena recebe por padrao uma marca d'agua discreta no canto inferior
+direito com o titulo do livro, a voz TTS e o video de fundo (`marca_info: true`); pode ser
+desligada com `false` ou customizada com um texto no `roteiro.json`/`mbook_criar`.
+
+**Legendas e fundo curto**: por padrao cada cena grava legenda sincronizada do texto falado
+(`legendas: true`; estilo caixa/segoe/branco). Se o video/imagem de fundo for mais curto que a
+cena, o app aplica **slow** (`setpts`) para preencher a duracao em vez de repetir o trecho
+inicial; o audio do fundo tambem e desacelerado (`atempo`) e fica em `volume_fundo%`. Se um
+**Fundo 2 (alternativo)** (`fundo2`) for informado, a cena curta mistura os dois B-rolls
+(metade/metade com crossfade).
+
+**Outro final (5–15s, padrao 8s)**: sempre que ha `outro` no roteiro, o final inclui um encerramento
+com video/imagem de fundo escuro (ou gradiente escuro automatico) e creditos que descem,
+param centralizados e somem suavemente (fade):
+apresentacao do livro, o que foi lido, o que falta ler, convite para continuar no proximo video
+e "Feito com ShortsEdit — editor de videos para status 9:16". Editavel em `roteiro.json` (`outro`:
+`duracao_s`, `fundo_escuro`, `linhas`) ou via `mbook_criar` (`outro_s`, `fundo_escuro`, `lido`,
+`falta_ler`, `continuar`; `outro_s=0` desliga). O mp4 fica em `mbook/<projeto>/outro/` e entra no
+final.
+
+**Renderizar o final depois**: cada projeto recebe um template editavel `render_final.py`
+(flags `RENDER_CORTES`, `RENDER_OUTRO`, `RENDER_FINAL`). Tambem da para rodar:
+
+```powershell
+.venv\Scripts\python.exe -m shortsedit.mbook render mbook/<projeto>
+.venv\Scripts\python.exe -m shortsedit.mbook render mbook/<projeto> --sem-cortes --sem-outro
+```
+
+Pelo chat/IA use a ferramenta `mbook_render` (projeto ou livro; `cortes`/`outro`/`final`) para
+renderizar sem refazer o roteiro/TTS.
+
+**Na GUI**: botao **Videobook...** na secao 2 (Studio) abre o dialogo: titulo, fundo (B-roll),
+volume do fundo %, duracao alvo, voz TTS, **Outro (s)**/fundo escuro, roteiro falado e opcao
+"gerar tambem cortes mp4 + final". Tudo fica em `mbook/<projeto>/` (`roteiro.json/.md`, `audio/`,
+`cortes/`, `outro/`, `final/`).
+
+**Encerramento / serie**: o seletor **Encerramento** (`Fechamento` / `Continua`) + **Serie: Parte X de Y**
+preenche o outro: ex.: Parte 1 de 5 -> `Parte 1/5` e `Continua na Parte 2!`; na ultima parte fecha
+com `Fim`; `Fechamento` gera encerramento final. Tambem via `mbook_criar`
+(`tipo_encerramento`, `parte`, `total_partes`, `proxima_parte`) ou `outro` no `roteiro.json`.
+
+**PDFs (`mbook/pdf/`)**: PDFs ficam em `mbook/pdf/` e sao catalogados em
+`mbook/pdf/catalogo.json` com `titulo`, `tags` (#hashtags) e `rotulos` (categorias livres):
+
+```powershell
+.venv\Scripts\python.exe -m shortsedit.mbook pdf add livro.pdf --tags "#historia #acao" --rotulos "fonte,capitulo"
+.venv\Scripts\python.exe -m shortsedit.mbook pdf listar --tag "#historia"
+.venv\Scripts\python.exe -m shortsedit.mbook pdf rotular livro.pdf --tags "#romantico" --rotulos "roteiro"
+```
+
+Pelo chat/IA: ferramenta `mbook_pdf` (`listar`/`adicionar`/`rotular`). O catalogo entra no
+contexto (`## PDFs (mbook/pdf)`) e no workspace.
 
 ## Trechos em lote
 
@@ -319,6 +402,8 @@ link salvo do video selecionado; no menu, o link salvo aparece como padrao.
     impact + vermelho + neon + diagonal/rolar; motivacional -> impact + verde + contorno +
     vertical/subir; trecho com letra -> topo (para nao sobrepor a letra gravada)
 - `thumb`: card 16:9 com slide-in (vinculada ao video pelo `meta/thumbs_map.json`)
+- `watermark`: marca d'agua de texto translucida no canto inferior direito (checkbox
+  **Marca d'agua** + campo **Divulgacao (marca)** na GUI; tambem aceita `"watermark"` nos roteiros)
 - `avatar`: foto circular com anel branco
 - `audio_style`: reggaeton, reggae, pop, dance, disco, mpb
 - `cycle`: troca automatica de efeitos a cada 10/15/20s com xfade

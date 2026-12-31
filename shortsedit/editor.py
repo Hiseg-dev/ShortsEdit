@@ -125,6 +125,17 @@ def probe_duration(path):
     return float(out.strip())
 
 
+def _tem_audio(path):
+    try:
+        from .winutil import check_output
+        out = check_output(
+            ["ffprobe", "-v", "error", "-select_streams", "a", "-show_entries", "stream=index",
+             "-of", "csv=p=0", path], text=True, timeout=20)
+        return bool(out.strip())
+    except Exception:
+        return False
+
+
 def _font(size, font="arial"):
     caminho = TEXT_FONT_FILES.get(font)
     if caminho and os.path.exists(caminho):
@@ -428,6 +439,30 @@ def make_thumb_png(src, dst, width=480, border=8):
     canvas.resize((width, int(width * 9 / 16)), Image.LANCZOS).save(dst)
 
 
+def make_watermark_png(path, text, width=1080, height=1920, size=32):
+    """Marca d'agua de texto no canto inferior direito, translucida com fundo suave."""
+    texto = str(text or "").strip()
+    img = Image.new("RGBA", (width, height), (0, 0, 0, 0))
+    if not texto:
+        img.save(path)
+        return path
+    draw = ImageDraw.Draw(img)
+    fonte = _font(size, "segoe")
+    while size > 14 and draw.textlength(texto, font=fonte) > width - 160:
+        size -= 2
+        fonte = _font(size, "segoe")
+    bbox = draw.textbbox((0, 0), texto, font=fonte, stroke_width=2)
+    tw, th = bbox[2] - bbox[0], bbox[3] - bbox[1]
+    margin, pad = 36, 14
+    left, top = width - margin - tw, height - margin - th
+    draw.rounded_rectangle((left - pad, top - pad, left + tw + pad, top + th + pad),
+                           radius=18, fill=(0, 0, 0, 95))
+    draw.text((left - bbox[0], top - bbox[1]), texto, font=fonte,
+              fill=(255, 255, 255, 175), stroke_width=2, stroke_fill=(0, 0, 0, 150))
+    img.save(path)
+    return path
+
+
 def make_placeholder_avatar(path, size=512):
     small = Image.new("RGB", (64, 64))
     px = small.load()
@@ -507,8 +542,9 @@ def render(src, out, start=0.0, duration=10.0, **kw):
 
 PLAN_KEYS = ("speed", "split", "cards", "color", "zoom", "frame", "text_style", "text_anim",
              "text_pos", "text_orient", "text_font", "text_color",
-             "texture", "audio_style", "thumb", "avatar")
-PLAN_NULLABLE = ("cards", "color", "zoom", "frame", "texture", "audio_style", "thumb", "avatar")
+             "texture", "audio_style", "thumb", "avatar", "watermark")
+PLAN_NULLABLE = ("cards", "color", "zoom", "frame", "texture", "audio_style", "thumb", "avatar",
+                 "watermark")
 
 
 def _unaccent(s):
@@ -595,6 +631,9 @@ def _norm_plan_value(key, v):
         if isinstance(v, str):
             return v.strip().lower() in ("true", "s", "sim", "1", "yes")
         return bool(v)
+    if key == "watermark":
+        texto = str(v).strip()
+        return None if texto.lower() in ("", "nenhum", "nenhuma", "none", "null", "nao", "off") else texto
     v = _unaccent(str(v)).strip().lower()
     if key in ("color", "text_pos", "text_orient", "text_anim", "text_style", "text_font",
                "text_color") and v in ("", "auto", "contexto"):
@@ -858,6 +897,30 @@ def ajustar_plano_por_contexto(plan, contexto=""):
     return plan
 
 
+def _compor_fundo(src, start, length, fundo_path, fundo_inicio, out):
+    """Junta o video/imagem de fundo (B-roll) com o audio do clipe principal."""
+    if not os.path.isfile(fundo_path):
+        raise ValueError(f"cena de fundo nao encontrada: {fundo_path}")
+    ext = os.path.splitext(fundo_path)[1].lower()
+    if ext in (".png", ".jpg", ".jpeg", ".webp", ".bmp"):
+        inp_fundo = ["-loop", "1", "-framerate", "30", "-t", f"{length:.3f}", "-i", fundo_path]
+    else:
+        inp_fundo = ["-stream_loop", "-1", "-ss", f"{float(fundo_inicio or 0):.3f}",
+                     "-t", f"{length:.3f}", "-i", fundo_path]
+    cmd = ["ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
+           *inp_fundo,
+           "-ss", f"{start:.3f}", "-t", f"{length:.3f}", "-i", src,
+           "-filter_complex",
+           "[0:v]scale=1080:1920:force_original_aspect_ratio=increase,"
+           "crop=1080:1920,fps=30,format=yuv420p[v]",
+           "-map", "[v]", "-map", "1:a:0?",
+           "-c:v", "libx264", "-preset", "veryfast", "-crf", "18",
+           "-c:a", "aac", "-b:a", "160k", "-shortest", out]
+    from .winutil import run as run_hidden
+    run_hidden(cmd, check=True)
+    return out
+
+
 def render_plan(plan, out=None, out_dir=os.path.join("out", "menu")):
     """Executa um roteiro (plano JSON do agente de IA): cada clipe com seus efeitos
     e texto, depois mixa tudo com crossfade."""
@@ -893,9 +956,16 @@ def render_plan(plan, out=None, out_dir=os.path.join("out", "menu")):
                     if val is not None or k in PLAN_NULLABLE:
                         rec[k] = val
             text = _limpar_texto(c.get("texto") if c.get("texto") is not None else c.get("text"))
+            fundo_raw = c.get("fundo") or c.get("broll") or c.get("background")
+            fundo_path = None
+            if fundo_raw:
+                try:
+                    fundo_path = _find_plan_source(fundo_raw)
+                except Exception as e:
+                    print(f"Aviso: cena {i}: fundo ignorado ({e})")
             contexto = (str(plan.get("titulo") or "") + " "
                         + " ".join(plan.get("ambientacao") or []) + " "
-                        + contexto_dos_arquivos([src]))
+                        + contexto_dos_arquivos([src] + ([fundo_path] if fundo_path else [])))
             mood = detectar_mood_visual(contexto)
             if mood:
                 rec["color"] = sugerir_cor(contexto, i - 1)
@@ -905,7 +975,13 @@ def render_plan(plan, out=None, out_dir=os.path.join("out", "menu")):
             resolver_texto_efeito(rec, contexto, tem_letra="trechos" in src.replace("\\", "/"),
                                   variacao=i - 1)
             part = os.path.join(td, f"part{i}.mp4")
-            render_clips([(src, start, length)], part, text=text, **rec)
+            if fundo_path:
+                fundo_ini = c.get("fundo_inicio", c.get("broll_inicio", 0)) or 0
+                base_video = os.path.join(td, f"broll{i}.mp4")
+                _compor_fundo(src, start, length, fundo_path, fundo_ini, base_video)
+                render_clips([(base_video, 0.0, length)], part, text=text, **rec)
+            else:
+                render_clips([(src, start, length)], part, text=text, **rec)
             parts.append((part, 0.0, probe_duration(part)))
         if out is None:
             from .naming import proximo_nome
@@ -970,7 +1046,7 @@ def render_clips(clips, out, speed=1.0, split=False, cards=False, color=None, te
                  zoom=None, frame=None, text_style="padrao", texture=None, thumb=None,
                  texts=None, text_anim="fade", text_pos="base", text_orient="horizontal",
                  text_font="arial", text_color="branco",
-                 audio_style=None, fade=0.0, cycle=None,
+                 audio_style=None, fade=0.0, fade_out=None, cycle=None, watermark=None,
                  cycle_every=15.0, cycle_fade=0.5, crf=21, maxrate="6M", bufsize="12M"):
     if color == "auto":
         color = None
@@ -1021,6 +1097,7 @@ def render_clips(clips, out, speed=1.0, split=False, cards=False, color=None, te
         segs.append((src, start, d))
 
     n = len(segs)
+    audios = [_tem_audio(src) for src, _, _ in segs]
     totals = [d / speed for _, _, d in segs]
     if n > 1:
         fade = min(float(fade) or 0.5, min(totals) * 0.8)
@@ -1036,7 +1113,7 @@ def render_clips(clips, out, speed=1.0, split=False, cards=False, color=None, te
 
     with tempfile.TemporaryDirectory() as td:
         idx = n
-        text_idx = avatar_idx = tex_idx = thumb_idx = None
+        text_idx = avatar_idx = tex_idx = thumb_idx = watermark_idx = None
         text_xy = None
         text_w = text_h = 0
         timed = []
@@ -1069,6 +1146,11 @@ def render_clips(clips, out, speed=1.0, split=False, cards=False, color=None, te
             make_thumb_png(thumb, thp, width=THUMB_SIZE[0])
             inputs += ["-loop", "1", "-framerate", "30", "-t", f"{total:.3f}", "-i", thp]
             thumb_idx, idx = idx, idx + 1
+        if watermark and str(watermark).strip():
+            wmp = os.path.join(td, "watermark.png")
+            make_watermark_png(wmp, watermark)
+            inputs += ["-loop", "1", "-framerate", "30", "-t", f"{total:.3f}", "-i", wmp]
+            watermark_idx, idx = idx, idx + 1
 
         use_cards = bool(cards) and not use_cycle
         vouts = []
@@ -1108,10 +1190,19 @@ def render_clips(clips, out, speed=1.0, split=False, cards=False, color=None, te
                 vouts.append(f"vcards{j}")
             else:
                 vouts.append(f"v{j}")
-            afilt = f"atempo={speed}"
-            if audio_style:
-                afilt += "," + AUDIO_STYLES[audio_style]
-            fc.append(f"[{j}:a]{afilt},asetpts=PTS-STARTPTS[a{j}]")
+            if audios[j]:
+                afilt = f"atempo={speed}"
+                if audio_style:
+                    afilt += "," + AUDIO_STYLES[audio_style]
+                fc.append(f"[{j}:a]{afilt},asetpts=PTS-STARTPTS[a{j}]")
+            else:
+                # video sem audio: gera silencio na mesma duracao para nao quebrar o mix
+                d_src = segs[j][2]
+                afilt = (f"anullsrc=r=44100:cl=stereo,atrim=end={d_src:.3f},"
+                         f"asetpts=PTS-STARTPTS,atempo={speed}")
+                if audio_style:
+                    afilt += "," + AUDIO_STYLES[audio_style]
+                fc.append(f"{afilt}[a{j}]")
 
         cur, acur = vouts[0], "a0"
         if n > 1:
@@ -1182,11 +1273,12 @@ def render_clips(clips, out, speed=1.0, split=False, cards=False, color=None, te
             for k, (ti, st, en) in enumerate(timed):
                 st_c = max(0.0, min(st, total))
                 en_c = max(st_c + 0.1, min(en, total))
-                d_in = min(0.2, (en_c - st_c) / 2)
+                d_in = min(0.25, (en_c - st_c) / 3)
+                d_out = min(0.5, (en_c - st_c) / 2)
                 fc.append(
                     f"[{ti}:v]format=rgba,"
                     f"fade=t=in:st={st_c:.3f}:d={d_in:.3f}:alpha=1,"
-                    f"fade=t=out:st={en_c - d_in:.3f}:d={d_in:.3f}:alpha=1[txl{k}]"
+                    f"fade=t=out:st={en_c - d_out:.3f}:d={d_out:.3f}:alpha=1[txl{k}]"
                 )
                 fc.append(
                     f"[{cur}][txl{k}]overlay=0:0:format=auto"
@@ -1210,10 +1302,15 @@ def render_clips(clips, out, speed=1.0, split=False, cards=False, color=None, te
             fc.append(f"[{avatar_idx}:v]format=rgba[av]")
             fc.append(f"[{cur}][av]overlay={x}:{y}[va]")
             cur = "va"
+        if watermark_idx is not None:
+            fc.append(f"[{watermark_idx}:v]format=rgba[wm]")
+            fc.append(f"[{cur}][wm]overlay=0:0:format=auto[vwm]")
+            cur = "vwm"
 
-        if fade > 0:
-            # fade out final no video inteiro (inclui overlays: texto/avatar/thumb) e no audio
-            fin = min(float(fade), total / 2)
+        fade_saida = fade if fade_out is None else fade_out
+        if fade_saida and float(fade_saida) > 0:
+            # fade out final suave no video inteiro (inclui overlays/legendas) e no audio
+            fin = min(float(fade_saida), total / 2)
             fc.append(f"[{cur}]fade=t=out:st={total - fin:.3f}:d={fin:.3f}[fout]")
             cur = "fout"
             fc.append(f"[{acur}]afade=t=out:st={total - fin:.3f}:d={fin:.3f}[faout]")

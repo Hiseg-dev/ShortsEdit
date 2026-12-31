@@ -37,6 +37,9 @@ GRUPOS = {
                                "#afrodescendente")),
     "internacional": ("#internacional", ("#internacional", "#global", "#mundial", "#world")),
     "misto": ("#misto", ("#misto", "#mistura", "#mixed", "#fusion", "#fusao", "#multicultural")),
+    # cenas de fundo / B-roll usadas como visual por tras de um audio
+    "fundo": ("#fundo", ("#fundo", "#broll", "#b-roll", "#background", "#cenabackground",
+                         "#aesthetic", "#visual", "#vibe")),
     # funcoes narrativas para rotular trechos/videos (roteiros por funcao)
     "abertura": ("#abertura", ("#abertura", "#intro", "#inicio", "#nostalgia")),
     "comedia": ("#comedia", ("#comedia", "#meme", "#humor", "#gag", "#piada", "#comico")),
@@ -105,6 +108,8 @@ PALAVRAS = {
     "misto": ("misto", "mista", "mistura", "misturado", "misturada", "mixed", "fusion",
               "fusao", "multicultural", "multicultura", "hibrido", "hibrida",
               "varias culturas", "varios paises"),
+    "fundo": ("fundo", "cenas de fundo", "cena de fundo", "b-roll", "broll", "background",
+              "aesthetic", "estetica", "visual", "vibe"),
 }
 
 _STOP = set(PALAVRAS)

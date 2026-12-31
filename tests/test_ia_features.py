@@ -19,6 +19,10 @@ class TestTagsIA(unittest.TestCase):
         self.assertFalse(ai.pedido_de_roteiro(
             "Vamos gerar dois trechos de Rap para criar um video bem apelativo"))
         self.assertTrue(ai.pedido_de_roteiro("gere um mix usando os trechos de rap"))
+        self.assertFalse(ai.pedido_de_roteiro(
+            "crie um roteiro de ~5 minutos para videobook sobre O Estrangeiro; "
+            "depois use mbook_criar com fundo videos/broll.mp4"))
+        self.assertFalse(ai.pedido_de_roteiro("crie um videobook de 5 min sobre Kafka"))
         self.assertFalse(ai.pedido_de_roteiro("quais musicas tenho?"))
         self.assertFalse(ai.pedido_de_roteiro("me sugira ideias de mixagem"))
 
@@ -108,6 +112,49 @@ class TestTagsIA(unittest.TestCase):
             self.assertEqual(out, "texto alternativo")
         finally:
             ai.urllib.request.urlopen = orig
+
+    def test_chat_429_cai_para_local(self):
+        import io
+        import urllib.error
+        orig_url, orig_list = ai.urllib.request.urlopen, ai.list_models
+        ai._AUTO_MODEL_CACHE.clear()
+        ai._AUTO_CANDIDATOS_CACHE.clear()
+        ai.list_models = lambda base, api_key=None, timeout=6: ["deepseek/deepseek-v3:free"]
+        urls = []
+
+        class Resp:
+            def __init__(self, data):
+                self.data = data
+
+            def read(self):
+                return self.data
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+        def fake(req, timeout=0):
+            urls.append(req.full_url)
+            if "openrouter" in req.full_url:
+                raise urllib.error.HTTPError(req.full_url, 429, "limit", {},
+                                             io.BytesIO(b'{"error":{"message":"rate limited"}}'))
+            return Resp(json.dumps({"choices": [{"message": {"content": "local ok"}}]}).encode("utf-8"))
+
+        ai.urllib.request.urlopen = fake
+        try:
+            cfg = {"mode": "openrouter", "providers": {
+                "openrouter": {"base_url": "http://openrouter/v1", "api_key": "k", "model": "auto"},
+                "local": {"base_url": "http://127.0.0.1:8009/v1", "api_key": "no-key", "model": "m"}}}
+            out = ai.chat([{"role": "user", "content": "oi"}], cfg=cfg, timeout=5)
+            self.assertEqual(out, "local ok")
+            self.assertTrue(any("127.0.0.1" in u for u in urls))
+        finally:
+            ai.urllib.request.urlopen = orig_url
+            ai.list_models = orig_list
+            ai._AUTO_MODEL_CACHE.clear()
+            ai._AUTO_CANDIDATOS_CACHE.clear()
 
     def test_chat_429_troca_modelo_auto(self):
         import io

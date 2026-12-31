@@ -200,6 +200,30 @@ def build_context(max_lyric_chars=2500):
         if out:
             parts.append("## Letras (LRCLIB)\n" + "\n".join(out))
 
+    pdf_cat = os.path.join("mbook", "pdf", "catalogo.json")
+    if os.path.isfile(pdf_cat):
+        try:
+            with open(pdf_cat, encoding="utf-8") as fp:
+                pdfs = (json.load(fp) or {}).get("arquivos") or {}
+            linhas = []
+            for nome, it in sorted(pdfs.items()):
+                if not isinstance(it, dict):
+                    continue
+                tgs = " ".join(it.get("tags") or [])
+                rots = ", ".join(it.get("rotulos") or [])
+                pre = str(it.get("premissa") or "").replace("\n", " ")[:160]
+                trl = str(it.get("trilhas") or "").replace("\n", " ")[:120]
+                linhas.append(f"- {nome} | {it.get('titulo') or ''}"
+                              + (f" | tags: {tgs}" if tgs else "")
+                              + (f" | rotulos: {rots}" if rots else "")
+                              + (f" | premissa: {pre}" if pre else "")
+                              + (f" | trilhas: {trl}" if trl else "")
+                              + (f" | url: {it.get('url')}" if it.get("url") else ""))
+            if linhas:
+                parts.append("## PDFs (mbook/pdf)\n" + "\n".join(linhas))
+        except Exception:
+            pass
+
     yt = os.path.join("meta", "youtube", "index.json")
     if os.path.isfile(yt):
         try:
@@ -257,6 +281,19 @@ def list_models(base_url, api_key=None, timeout=6):
     return out
 
 
+def _modelo_fraco(nome):
+    ml = str(nome).lower()
+    if any(k in ml for k in ("liquid/", "lfm-", "lfm_", "tiny", "smol")):
+        return True
+    for m in re.finditer(r"(\d+(?:\.\d+)?)b", ml):
+        try:
+            if float(m.group(1)) < 7.0:
+                return True
+        except ValueError:
+            pass
+    return False
+
+
 def ordenar_modelos_auto(models):
     """Lista ordenada para auto: primeiro os ':free', depois familias conhecidas."""
     ruins = ("embed", "whisper", "tts", "dall-e", "moderation", "transcribe", "image",
@@ -264,6 +301,8 @@ def ordenar_modelos_auto(models):
     uteis = [m for m in (models or []) if not any(r in str(m).lower() for r in ruins)]
     if not uteis:
         return []
+    fortes = [m for m in uteis if not _modelo_fraco(m)]
+    uteis = fortes or uteis
     gratis = [m for m in uteis if ":free" in str(m).lower()]
     pool = gratis or uteis
     prefs = ("deepseek", "gemini", "llama", "qwen", "mistral", "gpt-oss", "gemma", "glm",
@@ -314,7 +353,7 @@ def resolver_modelo(base_url, api_key, model):
     return cands[0]
 
 
-def chat(messages, cfg=None, timeout=180):
+def chat(messages, cfg=None, timeout=180, temperature=0.8):
     cfg = cfg or load_config()
     mode, base, key, model = active(cfg)
     if mode != "local" and not (cfg.get("providers", {}).get(mode) or {}).get("api_key"):
@@ -330,7 +369,7 @@ def chat(messages, cfg=None, timeout=180):
         if atual and atual in candidatos:
             candidatos.remove(atual)
             candidatos.insert(0, atual)
-        candidatos = candidatos[:5]
+        candidatos = candidatos[:10]
     else:
         candidatos = [model]
     url = base.rstrip("/") + "/chat/completions"
@@ -340,8 +379,11 @@ def chat(messages, cfg=None, timeout=180):
         max_tokens = 4096
 
     def _post(limite, modelo):
-        body = json.dumps({"model": modelo, "messages": messages,
-                           "temperature": 0.8, "max_tokens": limite}).encode("utf-8")
+        payload = {"model": modelo, "messages": messages,
+                   "temperature": temperature, "max_tokens": limite}
+        if "openrouter" in base.lower():
+            payload["reasoning"] = {"exclude": True}
+        body = json.dumps(payload).encode("utf-8")
         req = urllib.request.Request(url, data=body, headers={
             "Content-Type": "application/json",
             "Authorization": f"Bearer {key}",
@@ -362,7 +404,18 @@ def chat(messages, cfg=None, timeout=180):
                      "ou aguarde")
         return RuntimeError(f"erro HTTP {e.code}: {detail}{extra}")
 
+    def _conteudo(data):
+        msg = data["choices"][0]["message"]
+        conteudo = msg.get("content")
+        if isinstance(conteudo, list):
+            conteudo = "".join(p.get("text", "") for p in conteudo if isinstance(p, dict))
+        raciocinio = msg.get("reasoning_content") or msg.get("reasoning") or ""
+        if conteudo is None or not str(conteudo).strip():
+            return str(raciocinio or ""), True
+        return str(conteudo), False
+
     data = None
+    falha_temporaria = None
     try:
         for idx, modelo in enumerate(candidatos):
             try:
@@ -380,15 +433,22 @@ def chat(messages, cfg=None, timeout=180):
                     else:
                         raise _erro_http(e, detail)
                 elif (e.code == 429 or e.code >= 500) and auto:
+                    falha_temporaria = (e.code, detail)
                     if idx < len(candidatos) - 1:
                         continue
-                    raise RuntimeError(
-                        f"todos os modelos de auto falharam/estao limitados agora "
-                        f"(HTTP {e.code}): {detail} - aguarde um pouco, escolha outro modelo "
-                        "ou adicione creditos/provider key")
+                    break
                 else:
                     raise _erro_http(e, detail)
             if data is not None:
+                _txt, so_raciocinio = _conteudo(data)
+                if so_raciocinio and auto:
+                    falha_temporaria = (0, "modelo retornou apenas raciocinio sem resposta final")
+                    if idx < len(candidatos) - 1:
+                        data = None
+                        continue
+                    if mode != "local":
+                        data = None
+                        break
                 if auto:
                     _AUTO_MODEL_CACHE[(base, key)] = modelo
                     lst = _AUTO_CANDIDATOS_CACHE.get((base, key))
@@ -401,33 +461,45 @@ def chat(messages, cfg=None, timeout=180):
     except Exception as e:
         dica = " (confira a porta do llama_server em ai_config.json)" if mode == "local" else ""
         raise RuntimeError(f"falha ao chamar {base}: {e}{dica}")
+    if data is None and falha_temporaria is not None:
+        # fallback: se houver provedor local configurado, tenta ele antes de desistir
+        lp = (cfg.get("providers") or {}).get("local") or {}
+        if mode != "local" and lp.get("base_url"):
+            cfg_local = copy.deepcopy(cfg)
+            cfg_local["mode"] = "local"
+            try:
+                return chat(messages, cfg_local, timeout=min(timeout, 120),
+                            temperature=temperature)
+            except Exception:
+                pass
+        cod, det = falha_temporaria
+        if cod == 0:
+            raise RuntimeError(f"todos os modelos de auto falharam agora: {det} - "
+                               "aguarde um pouco, escolha outro modelo ou adicione creditos/provider key")
+        raise RuntimeError(
+            f"todos os modelos de auto falharam/estao limitados agora (HTTP {cod}): "
+            f"{det} - aguarde um pouco, escolha outro modelo ou adicione creditos/provider key")
     try:
-        msg = data["choices"][0]["message"]
+        return _conteudo(data)[0]
     except Exception:
         raise RuntimeError(f"resposta inesperada do servidor: {str(data)[:300]}")
-    conteudo = msg.get("content")
-    if isinstance(conteudo, list):
-        conteudo = "".join(p.get("text", "") for p in conteudo if isinstance(p, dict))
-    if conteudo is None:
-        conteudo = msg.get("reasoning_content") or msg.get("reasoning") or ""
-    return str(conteudo)
 
 
 def _extrair_ferramenta(texto):
     texto = str(texto or "")
     candidatos = []
-    for m in re.finditer(r"```(?:json)?\s*(\{.*?\})\s*```", texto, re.S):
-        candidatos.append(m.group(1))
-    if not candidatos:
-        dec = json.JSONDecoder()
-        for i, ch in enumerate(texto):
-            if ch != "{":
-                continue
-            try:
-                obj, _end = dec.raw_decode(texto[i:])
-            except Exception:
-                continue
-            candidatos.append(obj)
+    for m in re.finditer(r"```(?:json)?\s*(.*?)```", texto, re.S):
+        bloco = m.group(1).strip()
+        candidatos.append(bloco)
+    dec = json.JSONDecoder()
+    for i, ch in enumerate(texto):
+        if ch != "{":
+            continue
+        try:
+            obj, _end = dec.raw_decode(texto[i:])
+        except Exception:
+            continue
+        candidatos.append(obj)
     for cand in candidatos:
         try:
             obj = cand if isinstance(cand, dict) else json.loads(cand)
@@ -447,6 +519,38 @@ def _extrair_ferramenta(texto):
     return None
 
 
+REGRAS_MBOOK = """
+REGRAS DE MEDIA BOOK (mbook/videobook): quando o pedido envolver livro, PDF, audiobook,
+videobook, narracao ou a pasta mbook/:
+- Trabalhe na PASTA DE TRABALHO DO LIVRO: mbook/<projeto-do-livro>/ (roteiro.json/.md, audio/,
+  cortes/, final/); PDFs do catalogo ficam em mbook/pdf/.
+- A narracao vem de TTS (texto falado) — NAO crie plano/mix JSON de clipes com o texto do livro.
+- O fundo (B-roll) entra como visual/audio ambiente com volume_fundo em % (padrao 20; use 0
+  para mudo ou 5-25; nunca 100% por padrao).
+- Use mbook_criar (com "livro" ou "titulo", "texto" falado em paragrafos ~4000-4500 chars
+  para ~5 min, "fundo" real, "volume_fundo": 20, "duracao_alvo_s": 300, "renderizar": true
+  quando pedir os mp4) e mbook_pdf para baixar/rotular PDFs.
+- Os cortes ficam em mbook/<projeto>/cortes/ (NNNTRC_...) e o final em mbook/<projeto>/final/.
+- Para renderizar/refazer o video final de um projeto JA EXISTENTE sem recriar roteiro/TTS,
+  use a ferramenta mbook_render (projeto ou livro; cortes/outro/final). Cada projeto tem tambem
+  um template editavel render_final.py na pasta do livro (RENDER_CORTES/OUTRO/FINAL).
+- Marca de informacao: por padrao cada cena tem uma marca d'agua discreta no canto inferior
+  direito com o titulo do livro, a voz TTS e o video de fundo usado (ex.: "Livro | voz: Brenda |
+  fundo: Minecraft - Sweden"); controlada por "marca_info": true/false ou texto custom no
+  roteiro/cena (pode desligar com false).
+- Legendas: por padrao cada cena recebe legenda sincronizada com o texto falado (text_style
+  caixa/segoe/branco); se o video de fundo for curto, o app aplica slow para preencher a cena
+  (nao repete o trecho inicial) e, se houver "fundo2" (B-roll alternativo), mistura os dois
+  (metade/metade com crossfade); evite B-roll barulhento; volume_fundo padrao 20 (max 20-25).
+- No final ha um OUTRO de 5 a 15s (padrao 8s): video/imagem de fundo escuro (ou gradiente
+  escuro automatico) com creditos descendo: apresentacao do livro, o que foi lido, o que falta
+  ler, convite para continuar no proximo video e "Feito com ShortsEdit". Passe "outro_s",
+  "fundo_escuro", "lido", "falta_ler", "continuar" ao mbook_criar (outro_s=0 desliga).
+  Modo serie / tipo de encerramento: use "tipo_encerramento": "fechamento" ou "continua",
+  "parte": 1, "total_partes": 5 (ex.: parte 1 de 5 gera "Parte 1 de 5" e "Continua na Parte 2!";
+  parte 5 de 5 fecha; total_partes=1 e fechamento = encerramento final).
+"""
+
 MODO_ARTISTICO = """
 MODO ARTISTICO (ativo): voce e criativo, proativo e autonomo. Em pedidos genericos/vagos
 (ex.: "crie um trecho de rap bem apelativo", "faz um video triste", "deixa mais agitado"),
@@ -460,10 +564,10 @@ concreta + tempo de corte. Em pedidos de trecho, prefira agir a pedir detalhes.
 
 
 def chat_agente(messages, cfg=None, timeout=180, executor=None, max_passos=5,
-                modo_artistico=True):
+                modo_artistico=True, rede=None):
     """Chat com ferramentas (workspace + gerar trechos): a IA pode chamar ferramentas
     em blocos JSON com {"ferramenta": ..., "args": ...} e recebe o resultado de volta."""
-    from . import tools
+    from . import contextos, tools
     cfg = cfg or load_config()
     if executor is None:
         from .workspace import Workspace
@@ -471,7 +575,12 @@ def chat_agente(messages, cfg=None, timeout=180, executor=None, max_passos=5,
         ws.carregar()
         executor = lambda nome, args: tools.executar(nome, args, ws)
     msgs = [dict(m) for m in messages]
-    extra = "\n\n" + tools.DEFINICOES + (MODO_ARTISTICO if modo_artistico else "")
+    extra = "\n\n" + tools.DEFINICOES + REGRAS_MBOOK + (MODO_ARTISTICO if modo_artistico else "")
+    if rede is None:
+        rede = contextos.rede_ativa()
+    resumo_rede = contextos.resumo(rede)
+    if resumo_rede:
+        extra += ("\n\nContexto de rede social (nao bloqueante): " + resumo_rede)
     if msgs and msgs[0].get("role") == "system":
         msgs[0]["content"] = str(msgs[0].get("content") or "") + extra
     else:
@@ -481,11 +590,47 @@ def chat_agente(messages, cfg=None, timeout=180, executor=None, max_passos=5,
     pediu_trecho = bool(re.search(
         r"\b(cri[ae]r?|ger[ae]r?|faz(er)?|separ(ar|a)|cort(ar|a)|extrai(r)?|tir(ar|a)|mont(ar|a))\b"
         r".*\btrechos?\b", ultimo_user, re.I))
+    pediu_mbook = bool(re.search(
+        r"\b(mbook|videobook|mbook_criar|audiobook|livro|livros|pdf|narracao|narrado|capitulo)\b",
+        ultimo_user, re.I))
     lembrou = False
+    lembrou_mbook = False
+    lembrou_json = False
+    usou_ferramenta = False
     for _ in range(max_passos):
         resp = chat(msgs, cfg, timeout=timeout)
         chamada = _extrair_ferramenta(resp)
         if not chamada:
+            parece_tool = (('"ferramenta"' in resp or '"tool"' in resp)
+                           and ('"args"' in resp or "workspace_" in resp
+                                or "gerar_trechos" in resp))
+            menciona = bool(re.search(
+                r"\b(workspace_(listar|ler|buscar|validar|escrever)|listar_videos|"
+                r"buscar_youtube|baixar_video|gerar_trechos_lote)\b", str(resp or "")))
+            if (parece_tool or (menciona and not usou_ferramenta)) and not lembrou_json:
+                lembrou_json = True
+                msgs.append({"role": "assistant", "content": resp})
+                msgs.append({"role": "user", "content":
+                             "Nao responda com instrucoes manuais nem cite ferramentas no texto. "
+                             "Chame a ferramenta agora respondendo SOMENTE com um JSON valido: "
+                             "{\"ferramenta\": \"nome\", \"args\": {...}} (chaves/aspas corretas, "
+                             "quebras de linha como \\n dentro do conteudo). NUNCA invente nomes de "
+                             "arquivos ou pastas; use os caminhos reais retornados pelas ferramentas."})
+                continue
+            if pediu_mbook and not lembrou_mbook:
+                lembrou_mbook = True
+                msgs.append({"role": "assistant", "content": resp})
+                msgs.append({"role": "user", "content":
+                             "Para criar o videobook (media book), chame agora a ferramenta "
+                             "mbook_criar respondendo SOMENTE com o JSON {\"ferramenta\": "
+                             "\"mbook_criar\", \"args\": {\"livro\": \"titulo/pdf do catalogo\", "
+                             "\"titulo\": \"...\", \"texto\": \"roteiro falado em paragrafos "
+                             "(~4000-4500 chars para 5 min)\", \"fundo\": \"caminho real de um "
+                             "video calmo/sem audio do contexto\", \"volume_fundo\": 20, "
+                             "\"duracao_alvo_s\": 300, \"voz\": \"pt-BR-FranciscaNeural\", "
+                             "\"renderizar\": true}}. Use a pasta do livro mbook/<projeto>, "
+                             "volume_fundo padrao 20 (nunca 100%) e caminho REAL de fundo."})
+                continue
             if pediu_trecho and not lembrou:
                 lembrou = True
                 msgs.append({"role": "assistant", "content": resp})
@@ -504,6 +649,7 @@ def chat_agente(messages, cfg=None, timeout=180, executor=None, max_passos=5,
                 continue
             return resp
         nome, args = chamada
+        usou_ferramenta = True
         try:
             resultado = executor(nome, args)
         except Exception as e:
@@ -535,6 +681,7 @@ PLAN_SCHEMA = """Quando o usuario pedir para MONTAR/EXECUTAR um mix ou roteiro, 
            "text_orient": "auto", "texture": null, "audio_style": null, "avatar": "auto"},
   "clipes": [
     {"fonte": "videos/arquivo.mp4", "inicio": 0, "fim": 5, "texto": null,
+     "fundo": "videos/broll.mp4", "fundo_inicio": 0,
      "efeitos": {"frame": "borda"}}
   ]
 }
@@ -555,6 +702,12 @@ Regras:
   trechos/letras da lista de fontes), respeitando o ritmo do tema.
 - Use de 2 a 6 clipes em pedidos normais (ate 12 se houver duracao total pedida);
   "efeitos" do clipe sobrescreve "base".
+- Cena de fundo (B-roll): em um clipe, "fundo" opcional (caminho de video/imagem, ex.:
+  "videos/broll.mp4") e "fundo_inicio" (s) fazem o visual do B-roll rodar por tras do AUDIO
+  do clipe principal (o clipe vira cena de fundo com a musica/rap do fonte). Escolha fontes com
+  tags #fundo/#broll/#aesthetic/#vibe quando existirem; se nao houver, sugira baixar em
+  "sugestoes_download" (busca + inicio/fim). Use "fundo" quando o pedido citar cena de fundo,
+  B-roll, visual estetico, ou para cobrir um trecho predominantemente musical.
 - Se faltar fonte para alguma ideia, inclua opcionalmente em "sugestoes_download":
   [{"busca": "titulo/termo para baixar", "inicio": "mm:ss", "fim": "mm:ss", "para": "funcao"}]
   (sem inventar arquivos locais; os clipes continuam usando fontes existentes).
@@ -568,7 +721,8 @@ Regras:
   topo_esq, topo_dir, base_esq, base_dir, esq, dir ou auto), text_orient (horizontal, vertical,
   diagonal ou auto), texture (grao, luz ou null),
   audio_style (reggaeton, reggae, pop, dance, disco, mpb ou null),
-  speed (0.5 a 2.0), split (true/false), cards (true/false; abertura que fatia o quadro
+  speed (0.5 a 2.0), split (true/false), watermark (texto curto ou null; marca d'agua),
+  cards (true/false; abertura que fatia o quadro
   wide em 3 tiras e distribui como cartas da esquerda para a direita com flip). Use null para
   nao aplicar.
 - Escolha text_pos/text_orient/text_anim/text_style/text_font/text_color conforme o contexto do
@@ -694,17 +848,23 @@ def plan_mix(request, cfg=None, history=None, rede=None):
     if history:
         msgs += [m for m in history[-4:] if m.get("role") in ("user", "assistant")]
     msgs.append({"role": "user", "content": request})
-    raw = chat(msgs, cfg, timeout=360)
-    plan = _extract_json(raw)
-    if not isinstance(plan, dict) or "clipes" not in plan:
-        # segunda chance: pede so o JSON do roteiro
+    raw = ""
+    plan = None
+    for tentativa in range(3):
+        raw = chat(msgs, cfg, timeout=360, temperature=0.6 if tentativa == 0 else 0.2)
+        plan = _extract_json(raw)
+        if isinstance(plan, dict) and "clipes" in plan:
+            break
         msgs.append({"role": "assistant", "content": raw})
         msgs.append({"role": "user", "content":
-                     "Responda APENAS com o JSON valido do roteiro no formato pedido, sem texto fora do JSON."})
-        raw = chat(msgs, cfg, timeout=360)
-        plan = _extract_json(raw)
+                     "Responda SOMENTE com o JSON valido do roteiro (objeto com \"clipes\"), sem "
+                     "explicacoes nem markdown, comecando com { e terminando com }. "
+                     "Nao pense em voz alta; devolva apenas o JSON."})
     if not isinstance(plan, dict) or "clipes" not in plan:
-        raise RuntimeError("a IA nao devolveu um JSON de roteiro valido: " + raw[:240].replace("\n", " "))
+        raise RuntimeError(
+            "a IA nao devolveu um JSON de roteiro valido (o modelo atual nao seguiu o formato; "
+            "tente outro modelo em Config. IA, ex. local/deepseek-chat): "
+            + str(raw)[:300].replace("\n", " "))
     problemas = tags.conflitos_do_plano(plan, request)
     if problemas:
         # uma segunda chance: devolve os conflitos para o modelo corrigir as fontes
@@ -798,8 +958,10 @@ def describe_plan(plan):
     for i, c in enumerate(plan.get("clipes") or [], 1):
         ef = c.get("efeitos") or c.get("efeitos_visuais") or {}
         efs = ", ".join(f"{k}={v}" for k, v in ef.items() if v not in (None, False, "", "padrao", "fade"))
+        fundo = c.get("fundo") or c.get("broll") or c.get("background")
         lines.append(f"{i}) {c.get('fonte') or c.get('video') or c.get('arquivo')} | "
                      f"{c.get('inicio', 0)}-{c.get('fim', '?')}s | texto={c.get('texto') or '-'}"
+                     + (f" | fundo={fundo}" if fundo else "")
                      + (f" | {efs}" if efs else ""))
     return "\n".join(lines)
 
@@ -814,6 +976,10 @@ def pedido_de_roteiro(texto):
         r"preparar|prepara|quero|preciso|faz|bora)\b", t)
     alvo = re.search(r"\b(roteiro|mix|mixagem|plano|video|short|status|sequencia)\b", t)
     if not (acao and alvo):
+        return False
+    # pedidos de videobook/mbook/livro/pdf e ferramentas vao pelo chat com tool-calling
+    if re.search(r"\b(mbook|videobook|mbook_criar|mbook_pdf|ferramenta|livro|livros|pdf|"
+                 r"audiobook|narracao|narrado|capitulo|capitulos)\b", t):
         return False
     # pedido de gerar trechos (via chat/ferramentas) nao e roteiro JSON de mix
     if re.search(r"\btrechos?\b", t) and not re.search(r"\b(roteiro|mix|mixagem|plano)\b", t):

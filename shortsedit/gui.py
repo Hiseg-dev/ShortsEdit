@@ -22,6 +22,29 @@ from .trechos import (capitulos_do_video, make_trechos, make_trechos_capitulos, 
                       safe_name)
 
 OUT = os.path.join("out", "menu")
+CHAT_HIST_PATH = os.path.join("meta", "chat_hist.json")
+
+
+def carregar_chat_hist(path=CHAT_HIST_PATH):
+    try:
+        with open(path, encoding="utf-8") as fp:
+            data = json.load(fp)
+        if isinstance(data, list):
+            return [str(x) for x in data if str(x).strip()]
+    except Exception:
+        pass
+    return []
+
+
+def salvar_chat_hist(hist, path=CHAT_HIST_PATH):
+    try:
+        os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+        with open(path, "w", encoding="utf-8") as fp:
+            json.dump(list(hist)[-100:], fp, ensure_ascii=False, indent=2)
+    except Exception:
+        pass
+
+
 _HERE = os.path.dirname(os.path.abspath(__file__))
 ICON_PNG = os.path.join(_HERE, "assets", "icon.png")
 ICON_ICO = os.path.join(_HERE, "assets", "icon.ico")
@@ -228,8 +251,8 @@ class App(tk.Tk):
         self.workspace.carregar()
         self.protocol("WM_DELETE_WINDOW", self._on_close)
         self.title("ShortsEdit - editor de videos para status")
-        self.geometry("1000x870")
-        self.minsize(900, 780)
+        self.geometry("1000x920")
+        self.minsize(900, 820)
         self.q = queue.Queue()
         self.busy = False
         self._done = False
@@ -283,7 +306,7 @@ class App(tk.Tk):
 
         frm_files = ttk.LabelFrame(top, text="1) Arquivos (selecione um ou mais)", padding=6)
         frm_files.pack(fill="x", pady=(8, 0))
-        self.files_lb = tk.Listbox(frm_files, height=8, selectmode="extended", activestyle="none",
+        self.files_lb = tk.Listbox(frm_files, height=6, selectmode="extended", activestyle="none",
                                    bg=FIELD, fg=FG, selectbackground=SEL, selectforeground=FG,
                                    highlightthickness=1, highlightbackground=BORDER, highlightcolor=ACCENT2,
                                    relief="flat", font=("Segoe UI", 10))
@@ -309,9 +332,11 @@ class App(tk.Tk):
             side="left", padx=(8, 0))
         ttk.Button(frm_t, text="Trechos (lote)...", command=self.open_trechos).pack(
             side="left", padx=(6, 0))
+        ttk.Button(frm_t, text="Videobook...", command=self.open_videobook).pack(
+            side="left", padx=(6, 0))
 
         mid = ttk.Frame(top)
-        mid.pack(fill="both", expand=True, pady=(6, 0))
+        mid.pack(fill="x", pady=(6, 0))
 
         frm_opt = ttk.LabelFrame(mid, text="3) Efeitos", padding=6)
         frm_opt.pack(side="left", fill="both", expand=True)
@@ -335,6 +360,8 @@ class App(tk.Tk):
         self.var_text = tk.StringVar(value="")
         self.var_thumb = tk.StringVar(value="nenhuma")
         self.var_avatar = tk.StringVar(value="")
+        self.var_watermark_on = tk.BooleanVar(value=False)
+        self.var_watermark = tk.StringVar(value="")
 
         rows = [
             ("Modo", ttk.Combobox(frm_opt, textvariable=self.var_mode, values=("controlado", "aleatorio"),
@@ -374,12 +401,14 @@ class App(tk.Tk):
             ("Texto", ttk.Entry(frm_opt, textvariable=self.var_text, width=20)),
             ("Thumb", ttk.Combobox(frm_opt, textvariable=self.var_thumb,
                                    values=("nenhuma",) + tuple(available_thumbs()), state="readonly", width=24)),
+            ("Marca d'agua", ttk.Checkbutton(frm_opt, text="ativar", variable=self.var_watermark_on)),
+            ("Divulgacao (marca)", ttk.Entry(frm_opt, textvariable=self.var_watermark, width=20)),
         ]
         per = (len(rows) + 1) // 2
         for i, (label, widget) in enumerate(rows):
             col = (i // per) * 2
-            ttk.Label(frm_opt, text=label).grid(row=i % per, column=col, sticky="w", pady=2)
-            widget.grid(row=i % per, column=col + 1, sticky="w", padx=(4, 12))
+            ttk.Label(frm_opt, text=label).grid(row=i % per, column=col, sticky="w", pady=0)
+            widget.grid(row=i % per, column=col + 1, sticky="w", padx=(4, 12), pady=0)
         frm_av = ttk.Frame(frm_opt, style="Panel.TFrame")
         frm_av.grid(row=per, column=0, columnspan=4, sticky="we", pady=2)
         ttk.Label(frm_av, text="Avatar").pack(side="left")
@@ -392,12 +421,12 @@ class App(tk.Tk):
         self.cb_emoji_av.pack(side="left", padx=(4, 0))
         self.cb_emoji_av.bind("<<ComboboxSelected>>", self.pick_emoji_avatar)
         ttk.Checkbutton(frm_opt, text="Split topo/baixo", variable=self.var_split).grid(
-            row=per + 1, column=0, columnspan=2, sticky="w", pady=2)
+            row=per + 1, column=0, columnspan=2, sticky="w", pady=1)
         ttk.Checkbutton(frm_opt, text="Cartas (3 tiras + flip)", variable=self.var_cards).grid(
-            row=per + 1, column=2, columnspan=2, sticky="w", pady=2)
+            row=per + 1, column=2, columnspan=2, sticky="w", pady=1)
 
         frm_yt = ttk.LabelFrame(mid, text="4) YouTube (link)", padding=6)
-        frm_yt.pack(side="left", fill="y", padx=(6, 0))
+        frm_yt.pack(side="left", anchor="n", padx=(6, 0))
         self.var_link = tk.StringVar(value="")
         ttk.Entry(frm_yt, textvariable=self.var_link, width=38, style="Tall.TEntry").pack(anchor="w")
         ttk.Label(frm_yt, text="Cookies .txt (opcional, p/ 'not a bot')").pack(anchor="w", pady=(6, 0))
@@ -427,7 +456,7 @@ class App(tk.Tk):
                            selectbackground=SEL, selectforeground=FG, highlightthickness=1,
                            highlightbackground=BORDER, highlightcolor=ACCENT2, relief="flat",
                            font=("Consolas", 9), padx=6, pady=4)
-        self.log.pack(fill="both", expand=False)
+        self.log.pack(fill="both", expand=True)
         self.after(100, self.drain)
         self.after(30000, self._ws_tick)
 
@@ -446,6 +475,14 @@ class App(tk.Tk):
             pass
         self.destroy()
 
+    def refresh_roteiros(self):
+        painel = getattr(self, "roteiros_panel", None)
+        if painel is not None:
+            try:
+                painel.reload()
+            except Exception:
+                pass
+
     def select_tab(self, key):
         frm = self.tab_frames.get(key)
         if frm is not None:
@@ -458,7 +495,19 @@ class App(tk.Tk):
         except Exception:
             return
         key = next((k for k, v in self.tab_frames.items() if v is frm), None)
-        if not key or self._tabs_built.get(key):
+        if not key:
+            return
+        if self._tabs_built.get(key):
+            if key == "roteiros" and getattr(self, "roteiros_panel", None) is not None:
+                try:
+                    self.roteiros_panel.reload()
+                except Exception:
+                    pass
+            elif key == "renders" and getattr(self, "renders_panel", None) is not None:
+                try:
+                    self.renders_panel.reload()
+                except Exception:
+                    pass
             return
         self._tabs_built[key] = True
         if key == "ia":
@@ -498,6 +547,13 @@ class App(tk.Tk):
             return
         self._trechos_win = TrechosWindow(self)
 
+    def open_videobook(self):
+        w = getattr(self, "_mbook_win", None)
+        if w is not None and w.winfo_exists():
+            w.lift()
+            return
+        self._mbook_win = VideobookDialog(self)
+
     def _gerar_roteiro_manual(self, plan):
         self.select_tab("studio")
         self.run_bg(lambda: print("mix gerado ->", render_plan(plan)))
@@ -519,6 +575,12 @@ class App(tk.Tk):
         self.emoji_avatares = ensure_emoji_avatars()
         self.workspace = type(self.workspace)(".")
         self.workspace.carregar()
+        if getattr(self, "ai_panel", None) is not None:
+            try:
+                self.ai_panel._hist = carregar_chat_hist()
+                self.ai_panel._hist_idx = -1
+            except Exception:
+                pass
         self.cb_emoji_av.configure(values=("",) + tuple(self.emoji_avatares))
         self.refresh_dir_label()
         self.refresh_files()
@@ -624,16 +686,33 @@ class App(tk.Tk):
         self.btn_gen.configure(state="disabled")
 
         def work():
-            buf = io.StringIO()
+            put = self.log_line
+
+            class _Writer(io.TextIOBase):
+                def __init__(self):
+                    self.buf = ""
+
+                def write(self, s):
+                    self.buf += str(s)
+                    while "\n" in self.buf:
+                        line, self.buf = self.buf.split("\n", 1)
+                        if line.strip():
+                            put(line)
+                    return len(s)
+
+                def flush(self):
+                    if self.buf.strip():
+                        put(self.buf.strip())
+                        self.buf = ""
+
+            w = _Writer()
             try:
-                with contextlib.redirect_stdout(buf):
+                with contextlib.redirect_stdout(w):
                     fn()
             except Exception as e:
                 self.log_line("ERRO: " + re.sub(r"\x1b\[[0-9;]*m", "", str(e)))
             finally:
-                txt = buf.getvalue().strip()
-                if txt:
-                    self.log_line(txt)
+                w.flush()
                 self.q.put(None)
 
         threading.Thread(target=work, daemon=True).start()
@@ -744,6 +823,8 @@ class App(tk.Tk):
             "anim": self.var_anim.get(), "audio": self.var_audio.get(),
             "cycle": self.var_cycle.get(), "text": self.var_text.get(),
             "thumb": self.var_thumb.get(), "avatar": self.var_avatar.get(),
+            "watermark": (str(self.var_watermark.get()).strip()
+                          if self.var_watermark_on.get() else ""),
         }
         self.run_bg(lambda: self.do_generate(files, data))
 
@@ -869,6 +950,7 @@ class App(tk.Tk):
                 text=str(data["text"]).strip() or None,
                 thumb=None if data["thumb"] == "nenhuma" else data["thumb"],
                 avatar=str(data["avatar"]).strip() or None,
+                watermark=str(data.get("watermark") or "").strip() or None,
                 fade=fade,
                 cycle=random_effect_cycle() if cyc != "nao" else None,
                 cycle_every=float(cyc) if cyc != "nao" else 15.0,
@@ -1409,6 +1491,217 @@ class RoteirosPanel(ttk.Frame):
         paths.open_path(roteiros.DIR)
 
 
+class VideobookDialog(tk.Toplevel):
+    """Cria videobook (Kwai ~5 min) em mbook/<projeto>/ com TTS + fundo."""
+
+    def __init__(self, master):
+        super().__init__(master)
+        from . import mbook as mbookmod
+        self.mbook = mbookmod
+        self.app = master
+        self.title("ShortsEdit - Videobook (mbook)")
+        self.geometry("780x640")
+        self.minsize(700, 560)
+        self.configure(bg=BG)
+        try:
+            self.transient(master.winfo_toplevel())
+        except Exception:
+            pass
+        body = ttk.Frame(self, padding=12)
+        body.pack(fill="both", expand=True)
+        ttk.Label(body, text="Videobook (Kwai ~5 min)", style="Header.TLabel",
+                  font=("Segoe UI", 15, "bold")).grid(row=0, column=0, columnspan=3, sticky="w", pady=(0, 8))
+        self.var_titulo = tk.StringVar(value="Meu Videobook")
+        self.var_fundo = tk.StringVar(value="")
+        self.var_volume = tk.StringVar(value="20")
+        self.var_alvo = tk.StringVar(value="300")
+        self.var_voz = tk.StringVar(value="")
+        self.var_final = tk.BooleanVar(value=True)
+        row = 1
+        ttk.Label(body, text="Titulo").grid(row=row, column=0, sticky="w", pady=2)
+        ttk.Entry(body, textvariable=self.var_titulo, width=46).grid(
+            row=row, column=1, columnspan=2, sticky="we", padx=4)
+        row += 1
+        ttk.Label(body, text="Fundo (B-roll)").grid(row=row, column=0, sticky="w", pady=2)
+        vids = [""]
+        if os.path.isdir("videos"):
+            vids += [os.path.join("videos", f).replace("\\", "/") for f in sorted(os.listdir("videos"))
+                     if f.lower().endswith(VIDEO_EXTS)]
+        ttk.Combobox(body, textvariable=self.var_fundo, values=vids, width=44).grid(
+            row=row, column=1, sticky="we", padx=4)
+        ttk.Button(body, text="...", width=3, command=self.pick_fundo).grid(
+            row=row, column=2, sticky="w")
+        row += 1
+        self.var_fundo2 = tk.StringVar(value="")
+        ttk.Label(body, text="Fundo 2 (alternativo)").grid(row=row, column=0, sticky="w", pady=2)
+        ttk.Combobox(body, textvariable=self.var_fundo2, values=vids, width=44).grid(
+            row=row, column=1, sticky="we", padx=4)
+        ttk.Button(body, text="...", width=3, command=self.pick_fundo2).grid(
+            row=row, column=2, sticky="w")
+        row += 1
+        frm = ttk.Frame(body, style="Panel.TFrame")
+        frm.grid(row=row, column=0, columnspan=3, sticky="we", pady=2)
+        ttk.Label(frm, text="Volume do fundo (%)").pack(side="left")
+        ttk.Entry(frm, textvariable=self.var_volume, width=5).pack(side="left", padx=(2, 12))
+        ttk.Label(frm, text="Duracao alvo (s)").pack(side="left")
+        ttk.Entry(frm, textvariable=self.var_alvo, width=6).pack(side="left", padx=(2, 12))
+        ttk.Label(frm, text="Voz TTS").pack(side="left")
+        ttk.Combobox(frm, textvariable=self.var_voz,
+                     values=("",) + tuple(mbookmod.VOZES_TTS), width=22).pack(side="left", padx=(2, 0))
+        row += 1
+        self.var_outro_s = tk.StringVar(value="8")
+        self.var_fundo_escuro = tk.StringVar(value="")
+        frm2 = ttk.Frame(body, style="Panel.TFrame")
+        frm2.grid(row=row, column=0, columnspan=3, sticky="we", pady=2)
+        ttk.Label(frm2, text="Outro (s, 5-15; 0=sem)").pack(side="left")
+        ttk.Entry(frm2, textvariable=self.var_outro_s, width=5).pack(side="left", padx=(2, 12))
+        ttk.Label(frm2, text="Fundo escuro (outro; vazio=auto)").pack(side="left")
+        ttk.Entry(frm2, textvariable=self.var_fundo_escuro, width=30).pack(side="left", padx=(2, 4))
+        ttk.Button(frm2, text="...", width=3, command=self.pick_fundo_escuro).pack(side="left")
+        row += 1
+        self.var_encerramento = tk.StringVar(value="Fechamento")
+        self.var_parte = tk.StringVar(value="1")
+        self.var_total_partes = tk.StringVar(value="1")
+        frm3 = ttk.Frame(body, style="Panel.TFrame")
+        frm3.grid(row=row, column=0, columnspan=3, sticky="we", pady=2)
+        ttk.Label(frm3, text="Encerramento").pack(side="left")
+        ttk.Combobox(frm3, textvariable=self.var_encerramento, state="readonly", width=12,
+                     values=("Fechamento", "Continua")).pack(side="left", padx=(2, 12))
+        ttk.Label(frm3, text="Serie: Parte").pack(side="left")
+        ttk.Entry(frm3, textvariable=self.var_parte, width=4).pack(side="left", padx=(2, 4))
+        ttk.Label(frm3, text="de").pack(side="left")
+        ttk.Entry(frm3, textvariable=self.var_total_partes, width=4).pack(side="left", padx=(2, 4))
+        ttk.Label(frm3, text="(ex.: 1 de 5 = Parte 1/5 -> continua na Parte 2)").pack(side="left")
+        row += 1
+        ttk.Label(body, text="Roteiro falado (TTS). ~4000-4500 chars = ~5 min; dividido em cenas ~22s.",
+                  style="Sub.TLabel").grid(row=row, column=0, columnspan=3, sticky="w", pady=(8, 2))
+        row += 1
+        self.txt = tk.Text(body, height=12, wrap="word", bg=FIELD, fg=CHAT_FG, insertbackground=FG,
+                           selectbackground=SEL, selectforeground=FG, highlightthickness=1,
+                           highlightbackground=BORDER, highlightcolor=ACCENT2, relief="flat",
+                           font=("Calibri", 11), padx=8, pady=6)
+        self.txt.grid(row=row, column=0, columnspan=3, sticky="nsew", pady=(0, 6))
+        body.rowconfigure(row, weight=1)
+        row += 1
+        self.var_legendas = tk.BooleanVar(value=True)
+        self.var_marca_info = tk.BooleanVar(value=True)
+        frm_chk = ttk.Frame(body, style="Panel.TFrame")
+        frm_chk.grid(row=row, column=0, columnspan=3, sticky="w", pady=2)
+        ttk.Checkbutton(frm_chk, text="Legendas",
+                        variable=self.var_legendas).pack(side="left")
+        ttk.Checkbutton(frm_chk, text="Marca info (titulo/voz/fundo)",
+                        variable=self.var_marca_info).pack(side="left", padx=(12, 0))
+        ttk.Checkbutton(frm_chk, text="Gerar cortes + final",
+                        variable=self.var_final).pack(side="left", padx=(12, 0))
+        row += 1
+        self.status = tk.StringVar(value="")
+        ttk.Label(body, textvariable=self.status, style="Sub.TLabel").grid(
+            row=row, column=0, columnspan=3, sticky="w", pady=(4, 4))
+        row += 1
+        bar = ttk.Frame(body, style="Panel.TFrame")
+        bar.grid(row=row, column=0, columnspan=3, sticky="we")
+        self.btn = ttk.Button(bar, text="Criar videobook", style="Accent.TButton", command=self.criar)
+        self.btn.pack(side="left")
+        ttk.Button(bar, text="Abrir mbook", command=self.abrir_mbook).pack(side="left", padx=(6, 0))
+        ttk.Button(bar, text="Fechar", command=self.destroy).pack(side="right")
+        body.columnconfigure(1, weight=1)
+
+    def pick_fundo(self):
+        p = filedialog.askopenfilename(
+            filetypes=[("Video/Imagem", "*.mp4 *.mov *.mkv *.webm *.m4v *.png *.jpg *.jpeg"), ("Todos", "*.*")])
+        if p:
+            self.var_fundo.set(p)
+
+    def pick_fundo2(self):
+        p = filedialog.askopenfilename(
+            filetypes=[("Video/Imagem", "*.mp4 *.mov *.mkv *.webm *.m4v *.png *.jpg *.jpeg"), ("Todos", "*.*")])
+        if p:
+            self.var_fundo2.set(p)
+
+    def pick_fundo_escuro(self):
+        p = filedialog.askopenfilename(
+            filetypes=[("Video/Imagem", "*.mp4 *.mov *.mkv *.webm *.m4v *.png *.jpg *.jpeg"), ("Todos", "*.*")])
+        if p:
+            self.var_fundo_escuro.set(p)
+
+    def abrir_mbook(self):
+        os.makedirs("mbook", exist_ok=True)
+        from . import paths
+        paths.open_path("mbook")
+
+    def criar(self):
+        if self.app.busy:
+            messagebox.showinfo("ShortsEdit", "Aguarde a tarefa atual terminar.")
+            return
+        titulo = self.var_titulo.get().strip() or "Videobook"
+        texto = self.txt.get("1.0", "end-1c").strip()
+        if not texto:
+            messagebox.showwarning("ShortsEdit", "Digite o roteiro falado.")
+            return
+        try:
+            vol = float(str(self.var_volume.get()).replace(",", ".") or 20)
+            alvo = float(str(self.var_alvo.get()).replace(",", ".") or 300)
+        except ValueError:
+            messagebox.showerror("ShortsEdit", "Volume/duracao precisam ser numeros.")
+            return
+        fundo = self.var_fundo.get().strip() or None
+        fundo2 = self.var_fundo2.get().strip() or None
+        if self.var_final.get() and not fundo:
+            messagebox.showwarning("ShortsEdit", "Escolha um video/imagem de fundo para gerar os mp4.")
+            return
+        voz = self.var_voz.get().strip() or None
+        try:
+            outro_s = float(str(self.var_outro_s.get()).replace(",", ".") or 8)
+        except ValueError:
+            messagebox.showerror("ShortsEdit", "Outro (s) precisa ser numero (0 = sem).")
+            return
+        outro_cfg = {} if outro_s > 0 else False
+        if outro_cfg is not False:
+            outro_cfg["duracao_s"] = outro_s
+            if self.var_fundo_escuro.get().strip():
+                outro_cfg["fundo_escuro"] = self.var_fundo_escuro.get().strip()
+            outro_cfg["tipo_encerramento"] = "fechamento" if self.var_encerramento.get() == "Fechamento" else "continua"
+            try:
+                outro_cfg["parte"] = int(str(self.var_parte.get()).strip() or 1)
+                outro_cfg["total_partes"] = int(str(self.var_total_partes.get()).strip() or 1)
+            except ValueError:
+                messagebox.showerror("ShortsEdit", "Serie Parte/Total precisam ser numeros inteiros.")
+                return
+        render = bool(self.var_final.get())
+        cenas = self.mbook.dividir_texto(texto, alvo_s=22.0)
+        self.btn.configure(state="disabled", text="Gerando...")
+        proj_prev = self.mbook.projeto_dir(titulo)
+
+        def work():
+            proj, dados = self.mbook.criar_projeto(
+                titulo, cenas, fundo_padrao=fundo, volume_fundo=vol,
+                duracao_alvo_s=alvo, voz=voz, outro=outro_cfg,
+                legendas=bool(self.var_legendas.get()), fundo2=fundo2,
+                marca_info=bool(self.var_marca_info.get()))
+            print(f"videobook: {len(cenas)} cena(s), {dados['duracao_total_s']:.0f}s -> {proj}")
+            if dados.get("aviso"):
+                print("Aviso:", dados["aviso"])
+            if render:
+                cortes = self.mbook.renderizar_cortes(proj)
+                print(f"cortes: {len(cortes)} -> {os.path.join(proj, 'cortes')}")
+                print("final:", self.mbook.renderizar_final(proj))
+
+        self.app.run_bg(work)
+        self.status.set(f"Gerando em {proj_prev} ...")
+        self.after(500, self._wait)
+
+    def _wait(self):
+        if self.app.busy:
+            self.after(500, self._wait)
+            return
+        self.btn.configure(state="normal", text="Criar videobook")
+        if self.var_final.get():
+            self.status.set(f"Pronto: {self.mbook.projeto_dir(self.var_titulo.get().strip() or 'Videobook')}")
+        else:
+            self.status.set(f"Pronto (roteiro+TTS): {self.mbook.projeto_dir(self.var_titulo.get().strip() or 'Videobook')} "
+                            "- marque 'Gerar tambem cortes mp4 + final' para os mp4")
+
+
 class TrechosWindow(tk.Toplevel):
     """Catalogo de trechos: gera por tempo/cena em lote, filtra, rotula e renderiza."""
 
@@ -1881,18 +2174,165 @@ class AIPanel(ttk.Frame):
         self.chat.tag_configure("user", foreground=ACCENT2, font=("Calibri", 11, "bold"))
         self.chat.tag_configure("ia", foreground=CHAT_FG, font=("Calibri", 11))
         self.chat.tag_configure("err", foreground="#e08a8a", font=("Calibri", 11))
-        self.chat.pack(fill="both", expand=True, padx=10, pady=6)
+        self.chat.bind("<Button-3>", self._chat_menu)
+
+        self._hist = carregar_chat_hist()
+        self._hist_idx = -1
+        self._placeholder_ativo = False
+        frm_quick = ttk.Frame(self, padding=(10, 0))
+        ttk.Label(frm_quick, text="Atalhos:", style="Sub.TLabel").pack(side="left")
+        for rotulo, prompt in (
+            ("Validar", "Valide os arquivos do workspace e mostre os problemas encontrados."),
+            ("Meus videos", "Liste meus videos locais com titulo, duracao e tags."),
+            ("Sugerir trechos", "Analise meus videos e sugira trechos bem apelativos com inicio-fim; "
+                                "se fizer sentido ja gere o mp4."),
+            ("Baixar fontes", "Sugira videos para baixar com tempo de corte (inicio-fim) que "
+                              "melhorem meus mixes."),
+        ):
+            ttk.Button(frm_quick, text=rotulo,
+                       command=lambda p=prompt: self.quick_send(p)).pack(side="left", padx=(4, 0))
+        ttk.Button(frm_quick, text="Limpar conversa",
+                   command=self.limpar_conversa).pack(side="right")
+
         bar = ttk.Frame(self, padding=10)
-        bar.pack(fill="x")
         self.var_artistico = tk.BooleanVar(value=True)
         ttk.Checkbutton(bar, text="Modo artistico", variable=self.var_artistico).pack(
-            side="left", padx=(0, 6))
-        self.entry = ttk.Entry(bar)
+            side="left", padx=(0, 6), anchor="n")
+        self.entry = tk.Text(bar, height=3, wrap="word", bg=FIELD, fg=CHAT_FG,
+                             insertbackground=FG, selectbackground=SEL, selectforeground=FG,
+                             highlightthickness=1, highlightbackground=BORDER,
+                             highlightcolor=ACCENT2, relief="flat", font=("Calibri", 11),
+                             padx=8, pady=6, spacing1=1, spacing3=2)
         self.entry.pack(side="left", fill="x", expand=True)
-        self.entry.bind("<Return>", lambda e: self.send())
+        self.entry.tag_configure("placeholder", foreground=MUTED, font=("Calibri", 11, "italic"))
+        self.entry.bind("<Return>", self._on_return)
+        self.entry.bind("<Shift-Return>", self._on_return)
+        self.entry.bind("<KeyRelease>", lambda _e: self._atualizar_contador())
+        self.entry.bind("<FocusIn>", self._entry_focus_in)
+        self.entry.bind("<FocusOut>", self._entry_focus_out)
+        self.entry.bind("<Up>", self._hist_up)
+        self.entry.bind("<Down>", self._hist_down)
         self.btn = ttk.Button(bar, text="Enviar", style="Accent.TButton", command=self.send)
-        self.btn.pack(side="left", padx=(6, 0))
+        self.btn.pack(side="left", padx=(6, 0), anchor="n")
+        self.counter_var = tk.StringVar(value="")
+        self.counter_label = ttk.Label(self, textvariable=self.counter_var, style="Sub.TLabel")
+        # reserva os controles de baixo primeiro; o chat ocupa o espaco restante
+        self.counter_label.pack(side="bottom", fill="x", padx=12, pady=(0, 6))
+        bar.pack(side="bottom", fill="x")
+        frm_quick.pack(side="bottom", fill="x")
+        self.chat.pack(side="top", fill="both", expand=True, padx=10, pady=6)
+        self._colocar_placeholder()
         self.reload()
+
+    def _colocar_placeholder(self):
+        self.entry.delete("1.0", "end")
+        self.entry.insert("1.0", "Digite sua mensagem... (Enter envia, Shift+Enter nova linha, "
+                                "Up/Down historico)", "placeholder")
+        self._placeholder_ativo = True
+        self._atualizar_contador()
+
+    def _entry_focus_in(self, _e=None):
+        if self._placeholder_ativo:
+            self.entry.delete("1.0", "end")
+            self._placeholder_ativo = False
+            self._atualizar_contador()
+
+    def _entry_focus_out(self, _e=None):
+        if not self._placeholder_ativo and not self.entry.get("1.0", "end-1c").strip():
+            self._colocar_placeholder()
+
+    def get_input_text(self):
+        if self._placeholder_ativo:
+            return ""
+        return self.entry.get("1.0", "end-1c").strip()
+
+    def set_input_text(self, txt):
+        self._placeholder_ativo = False
+        self.entry.delete("1.0", "end")
+        if txt:
+            self.entry.insert("1.0", txt)
+        self._atualizar_contador()
+        self.entry.focus_set()
+        self.entry.mark_set("insert", "end-1c")
+
+    def clear_input(self):
+        self._placeholder_ativo = False
+        self.entry.delete("1.0", "end")
+        self._atualizar_contador()
+
+    def _atualizar_contador(self):
+        txt = "" if self._placeholder_ativo else self.entry.get("1.0", "end-1c")
+        n = len(txt)
+        tok = (n + 3) // 4 if n else 0
+        self.counter_var.set(
+            f"{n} chars (~{tok} tokens)  |  Enter envia · Shift+Enter nova linha · "
+            "Up/Down historico  |  Atalhos rapidos acima")
+
+    def _on_return(self, event):
+        if event.state & 0x0001 or event.state & 0x0004:  # Shift ou Ctrl
+            self.entry.insert("insert", "\n")
+            self._atualizar_contador()
+            return "break"
+        self.send()
+        return "break"
+
+    def _hist_up(self, event):
+        if self.entry.index("insert").split(".")[0] != "1" or not self._hist:
+            return None
+        self._hist_idx = min(self._hist_idx + 1, len(self._hist) - 1)
+        self.set_input_text(self._hist[-1 - self._hist_idx])
+        return "break"
+
+    def _hist_down(self, event):
+        if not self._hist:
+            return None
+        total = int(self.entry.index("end-1c").split(".")[0])
+        atual = int(self.entry.index("insert").split(".")[0])
+        if atual != total:
+            return None
+        if self._hist_idx <= 0:
+            self._hist_idx = -1
+            self.set_input_text("")
+            return "break"
+        self._hist_idx -= 1
+        self.set_input_text(self._hist[-1 - self._hist_idx])
+        return "break"
+
+    def _lembrar_prompt(self, texto):
+        texto = str(texto or "").strip()
+        if not texto:
+            return
+        if not self._hist or self._hist[-1] != texto:
+            self._hist.append(texto)
+        self._hist = self._hist[-100:]
+        self._hist_idx = -1
+        salvar_chat_hist(self._hist)
+
+    def quick_send(self, prompt):
+        if self.pending or self.messages is None:
+            return
+        self.set_input_text(prompt)
+        self.send()
+
+    def limpar_conversa(self):
+        if self.pending:
+            return
+        if not messagebox.askyesno("ShortsEdit", "Limpar a conversa atual?"):
+            return
+        self.chat.configure(state="normal")
+        self.chat.delete("1.0", "end")
+        self.chat.configure(state="disabled")
+        self.reload()
+
+    def _chat_menu(self, event):
+        menu = tk.Menu(self, tearoff=0)
+        menu.add_command(label="Copiar", command=lambda: self.chat.event_generate("<<Copy>>"))
+        menu.add_separator()
+        menu.add_command(label="Limpar conversa", command=self.limpar_conversa)
+        try:
+            menu.tk_popup(event.x_root, event.y_root)
+        finally:
+            menu.grab_release()
 
     def append(self, text, tag):
         self.chat.configure(state="normal")
@@ -1944,15 +2384,16 @@ class AIPanel(ttk.Frame):
     def send(self):
         if self.pending or self.messages is None:
             return
-        text = self.entry.get().strip()
+        text = self.get_input_text()
         if not text:
             return
-        self.entry.delete(0, "end")
+        self.clear_input()
+        self._lembrar_prompt(text)
         self.append("voce: " + text, "user")
         self.messages.append({"role": "user", "content": text})
         self.pending = True
         self.pending_kind = "chat"
-        self.btn.configure(state="disabled")
+        self.btn.configure(state="disabled", text="Aguarde...")
         msgs = list(self.messages)
 
         # Pedidos de roteiro/mix ("crie um roteiro de 120 segundos...") geram o
@@ -2007,7 +2448,8 @@ class AIPanel(ttk.Frame):
                     return tools.executar(nome, args, ws)
 
                 self.q.put(("ok", self.ai.chat_agente(msgs, executor=executor,
-                                                      modo_artistico=artistico)))
+                                                      modo_artistico=artistico,
+                                                      rede=self._rede_key())))
             except Exception as e:
                 self.q.put(("err", str(e)))
 
@@ -2024,10 +2466,11 @@ class AIPanel(ttk.Frame):
         if req is None:
             return
         req = req.strip() or "Monte o mix com a melhor ideia que voce acabou de sugerir (use os trechos e efeitos citados)."
+        self._lembrar_prompt(req)
         self.append("voce (mix): " + req, "user")
         self.pending = True
         self.pending_kind = "plan"
-        self.btn.configure(state="disabled")
+        self.btn.configure(state="disabled", text="Aguarde...")
         hist = list(self.messages[1:])
         rede = self._rede_key()
 
@@ -2050,10 +2493,11 @@ class AIPanel(ttk.Frame):
         if req is None:
             return
         req = req.strip() or "Monte um roteiro por funcao narrativa usando as fontes locais."
+        self._lembrar_prompt(req)
         self.append("voce (roteiro .md): " + req, "user")
         self.pending = True
         self.pending_kind = "md"
-        self.btn.configure(state="disabled")
+        self.btn.configure(state="disabled", text="Aguarde...")
         hist = list(self.messages[1:])
         rede = self._rede_key()
 
@@ -2088,7 +2532,7 @@ class AIPanel(ttk.Frame):
             self.app.select_tab("ia")
         self.pending = True
         self.pending_kind = "mix"
-        self.btn.configure(state="disabled")
+        self.btn.configure(state="disabled", text="Aguarde...")
 
         def work():
             try:
@@ -2108,7 +2552,7 @@ class AIPanel(ttk.Frame):
             return
         self.pending = False
         self.pending_kind, prev = None, self.pending_kind
-        self.btn.configure(state="normal")
+        self.btn.configure(state="normal", text="Enviar")
         if kind == "ok":
             self.messages.append({"role": "assistant", "content": data})
             self.messages = self.ai.trim_history(self.messages)
@@ -2116,6 +2560,7 @@ class AIPanel(ttk.Frame):
             if self.app is not None:
                 try:
                     self.app.refresh_files()
+                    self.app.refresh_roteiros()
                 except Exception:
                     pass
         elif kind == "plan":
@@ -2123,6 +2568,8 @@ class AIPanel(ttk.Frame):
             self.append("ia (plano do mix):\n" + desc, "ia")
             if data.get("_roteiro"):
                 self.append("roteiro salvo no historico: " + data["_roteiro"], "ia")
+            if self.app is not None:
+                self.app.refresh_roteiros()
             conflitos = data.get("conflitos") or []
             if conflitos:
                 resp = messagebox.askyesnocancel(
@@ -2142,8 +2589,15 @@ class AIPanel(ttk.Frame):
             texto, caminho = data
             self.append("ia (roteiro .md):\n" + texto, "ia")
             self.append("roteiro .md salvo: " + caminho, "ia")
+            if self.app is not None:
+                self.app.refresh_roteiros()
         elif kind == "mixdone":
             self.append("ia: mix gerado -> " + data, "ia")
+            if self.app is not None:
+                try:
+                    self.app.refresh_files()
+                except Exception:
+                    pass
         else:
             if kind == "err" and prev == "chat" and self.messages and self.messages[-1]["role"] == "user":
                 self.messages.pop()

@@ -22,10 +22,21 @@ KEY_POR_NOME = {v: k for k, v in REDES.items()}
 DEFAULT_REDES = {
     "youtube": ["#festejo", "#romantico", "#motivacional"],
     "instagram": ["#romantico", "#festejo", "#sensual"],
-    "kwai": ["#festejo", "#infantil"],
+    "kwai": ["#festejo", "#infantil", "#livro", "#videobook", "#narracao"],
     "tiktok": ["#festejo", "#sensual", "#motivacional"],
     "x": ["#motivacional", "#triste"],
     "facebook": ["#romantico", "#religioso", "#infantil"],
+}
+
+# rotulos/regras de direcao por rede (entram no prompt da IA)
+REGRAS_REDE = {
+    "kwai": ("Rotulos Kwai: #livro #videobook #narracao #fundo #calmo #cortes. Para livros/PDFs "
+             "use SEMPRE o fluxo mbook na pasta de trabalho do livro mbook/<projeto>/ (roteiro.json, "
+             "audio TTS, cortes/ e final/), narracao TTS e fundo com volume_fundo% (padrao 20%, "
+             "nunca 100% sem o usuario pedir), legendas por cena, fundo curto com slow ou "
+             "mistura com fundo2 (nao repetir), e outro final de 5-15s com fundo escuro, creditos descendo (livro, lido, "
+             "falta ler, proximo video) e assinatura ShortsEdit. Nao faca plano de mix com o "
+             "texto do livro."),
 }
 
 
@@ -83,5 +94,8 @@ def resumo(rede, dados=None):
     amb = ambientacoes(rede, dados)
     nome = REDES.get(rede, rede)
     if not amb:
-        return f"{nome} (sem ambientacoes definidas)"
-    return f"{nome} (ambientacoes preferidas: {' '.join(amb)})"
+        base = f"{nome} (sem ambientacoes definidas)"
+    else:
+        base = f"{nome} (ambientacoes preferidas: {' '.join(amb)})"
+    regra = REGRAS_REDE.get(rede)
+    return base + (("\n" + regra) if regra else "")

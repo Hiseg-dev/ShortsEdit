@@ -95,6 +95,32 @@ class TestTools(unittest.TestCase):
         finally:
             ai.chat = orig
 
+    def test_chat_agente_recupera_json_invalido_de_ferramenta(self):
+        orig = ai.chat
+        respostas = iter([
+            '```json\n{"ferramenta": "workspace_escrever", "args": {"caminho": "a.md", '
+            '"conteudo": "linha1\nlinha2"}}\n```',
+            '```json\n{"ferramenta": "workspace_escrever", "args": {"caminho": "a.md", '
+            '"conteudo": "linha1\\nlinha2"}}\n```',
+            "gravei",
+        ])
+        chamadas = []
+
+        def fake(msgs, cfg=None, timeout=180):
+            return next(respostas)
+
+        ai.chat = fake
+        try:
+            out = ai.chat_agente([{"role": "system", "content": "s"},
+                                  {"role": "user", "content": "crie um md"}],
+                                 cfg={"mode": "x"},
+                                 executor=lambda n, a: chamadas.append((n, a)) or "OK",
+                                 timeout=5)
+            self.assertEqual(out, "gravei")
+            self.assertEqual(chamadas[0][0], "workspace_escrever")
+        finally:
+            ai.chat = orig
+
     def test_chat_agente_modo_artistico_no_prompt(self):
         orig = ai.chat
         visto = {}
@@ -115,6 +141,32 @@ class TestTools(unittest.TestCase):
             self.assertNotIn("MODO ARTISTICO", visto["sys"])
         finally:
             ai.chat = orig
+
+    def test_baixar_video_e_buscar_youtube(self):
+        from shortsedit import ytmeta, ytclip
+        orig = (ytmeta.fetch, ytmeta.save_record, ytclip.download_clip)
+        chamadas = {}
+
+        def fake_fetch(url):
+            return {"id": "abc", "title": "Video Teste", "duration_s": 20}
+
+        def fake_save(rec, arquivo_video=None):
+            chamadas["saved"] = rec
+
+        def fake_dl(url, start, end, rec=None, full=False):
+            chamadas["dl"] = (url, start, end, full)
+            return "videos/001ENT_Video Teste_20261230.mp4"
+
+        ytmeta.fetch, ytmeta.save_record, ytclip.download_clip = fake_fetch, fake_save, fake_dl
+        try:
+            res = tools.executar("baixar_video", {
+                "url": "https://www.youtube.com/watch?v=abc", "inicio": 2, "fim": 8})
+            self.assertEqual(res["arquivo"], "videos/001ENT_Video Teste_20261230.mp4")
+            self.assertEqual(chamadas["dl"][1:], (2.0, 8.0, False))
+            tools.executar("baixar_video", {"url": "https://www.youtube.com/watch?v=abc"})
+            self.assertTrue(chamadas["dl"][3])
+        finally:
+            ytmeta.fetch, ytmeta.save_record, ytclip.download_clip = orig
 
     def test_chat_agente_insiste_em_gerar_trechos(self):
         orig = ai.chat

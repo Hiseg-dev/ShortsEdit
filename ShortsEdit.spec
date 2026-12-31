@@ -4,7 +4,7 @@ from PyInstaller.utils.hooks import collect_all
 datas = [("shortsedit/assets", "shortsedit/assets")]
 binaries = []
 hiddenimports = []
-for pkg in ("yt_dlp", "yt_dlp_ejs"):
+for pkg in ("yt_dlp", "yt_dlp_ejs", "edge_tts"):
     d, b, h = collect_all(pkg)
     datas += d
     binaries += b

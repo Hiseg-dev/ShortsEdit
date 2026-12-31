@@ -1,6 +1,6 @@
 ; Instalador do ShortsEdit (Inno Setup 6)
 #define MyAppName "ShortsEdit"
-#define MyAppVersion "0.4.0"
+#define MyAppVersion "0.5.0"
 #define MyAppPublisher "Hiseg-dev"
 #define MyAppURL "https://github.com/Hiseg-dev/ShortsEdit"
 #define MyAppExeName "ShortsEdit.exe"

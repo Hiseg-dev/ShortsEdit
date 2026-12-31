@@ -34,5 +34,5 @@ if errorlevel 1 (
     pause
     exit /b 1
 )
-echo Instalador pronto em dist\ShortsEdit_Setup_v0.4.0.exe
+echo Instalador pronto em dist\ShortsEdit_Setup_v0.5.0.exe
 pause

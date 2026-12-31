@@ -413,6 +413,19 @@ FFmpeg/FFprobe continuam como dependencia externa no PATH. Os dados ficam em
 `Documents\ShortsEdit` (ou `SHORTSEDIT_WORKDIR`), fora do executavel. `build/` e `dist/` ficam no
 `.gitignore`.
 
+### Instalador Windows (Inno Setup)
+
+Com `dist\ShortsEdit.exe` gerado:
+
+```powershell
+.\installer.bat
+```
+
+Gera `dist\ShortsEdit_Setup_v0.3.0.exe` (instala por usuario em `Programs\ShortsEdit`, atalho no
+menu Iniciar/opcional na Area de Trabalho, desinstalador e aviso se FFmpeg/FFprobe nao estiverem
+no PATH). O `installer.bat` instala o Inno Setup via `winget` se o `iscc` nao existir; o script do
+instalador e `installer.iss`.
+
 ## Repositorio
 
 https://github.com/Hiseg-dev/ShortsEdit

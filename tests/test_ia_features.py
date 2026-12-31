@@ -16,8 +16,173 @@ class TestTagsIA(unittest.TestCase):
         self.assertTrue(ai.pedido_de_roteiro("/mix festa"))
         self.assertTrue(ai.pedido_de_roteiro("gere o video com essas frases"))
         self.assertFalse(ai.pedido_de_roteiro("o que e um roteiro?"))
+        self.assertFalse(ai.pedido_de_roteiro(
+            "Vamos gerar dois trechos de Rap para criar um video bem apelativo"))
+        self.assertTrue(ai.pedido_de_roteiro("gere um mix usando os trechos de rap"))
         self.assertFalse(ai.pedido_de_roteiro("quais musicas tenho?"))
         self.assertFalse(ai.pedido_de_roteiro("me sugira ideias de mixagem"))
+
+    def test_chat_402_ajusta_max_tokens(self):
+        import io
+        import urllib.error
+        orig = ai.urllib.request.urlopen
+        chamadas = []
+
+        class Resp:
+            def __init__(self, data):
+                self.data = data
+
+            def read(self):
+                return self.data
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+        def fake(req, timeout=0):
+            body = json.loads(req.data.decode("utf-8"))
+            chamadas.append(body.get("max_tokens"))
+            if len(chamadas) == 1:
+                msg = '{"error":{"message":"You requested up to 4096 tokens, but can only afford 2048."}}'
+                raise urllib.error.HTTPError(req.full_url, 402, "erro", {},
+                                             io.BytesIO(msg.encode("utf-8")))
+            return Resp(json.dumps({"choices": [{"message": {"content": "ok"}}]}).encode("utf-8"))
+
+        ai.urllib.request.urlopen = fake
+        try:
+            cfg = {"mode": "openrouter", "providers": {
+                "openrouter": {"base_url": "http://x/v1", "api_key": "k", "model": "m"}}}
+            out = ai.chat([{"role": "user", "content": "oi"}], cfg=cfg, timeout=5)
+            self.assertEqual(out, "ok")
+            self.assertEqual(chamadas, [4096, 2048])
+        finally:
+            ai.urllib.request.urlopen = orig
+
+    def test_modelo_automatico(self):
+        from shortsedit import ai
+        self.assertEqual(ai.escolher_modelo_auto(
+            ["text-embedding-3-small", "gpt-4o-mini", "gpt-4o"]), "gpt-4o-mini")
+        self.assertEqual(ai.escolher_modelo_auto(
+            ["openai/gpt-4o-mini", "meta-llama/llama-3.3-70b-instruct:free",
+             "deepseek/deepseek-chat-v3:free"]), "deepseek/deepseek-chat-v3:free")
+        orig = ai.list_models
+        ai._AUTO_MODEL_CACHE.clear()
+        ai._AUTO_CANDIDATOS_CACHE.clear()
+        ai.list_models = lambda base, api_key=None, timeout=6: ["m1", "deepseek-chat"]
+        try:
+            self.assertEqual(ai.resolver_modelo("http://x", "k", "auto"), "deepseek-chat")
+            self.assertEqual(ai.resolver_modelo("http://x", "k", "meu-modelo"), "meu-modelo")
+        finally:
+            ai.list_models = orig
+            ai._AUTO_MODEL_CACHE.clear()
+            ai._AUTO_CANDIDATOS_CACHE.clear()
+
+    def test_chat_conteudo_nulo_usa_reasoning(self):
+        import io
+        orig = ai.urllib.request.urlopen
+
+        class Resp:
+            def __init__(self, data):
+                self.data = data
+
+            def read(self):
+                return self.data
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+        def fake(req, timeout=0):
+            return Resp(json.dumps({"choices": [{"message": {
+                "content": None, "reasoning_content": "texto alternativo"}}]}).encode("utf-8"))
+
+        ai.urllib.request.urlopen = fake
+        try:
+            cfg = {"mode": "openrouter", "providers": {
+                "openrouter": {"base_url": "http://x/v1", "api_key": "k", "model": "m"}}}
+            out = ai.chat([{"role": "user", "content": "oi"}], cfg=cfg, timeout=5)
+            self.assertEqual(out, "texto alternativo")
+        finally:
+            ai.urllib.request.urlopen = orig
+
+    def test_chat_429_troca_modelo_auto(self):
+        import io
+        import urllib.error
+        orig_url, orig_list = ai.urllib.request.urlopen, ai.list_models
+        ai._AUTO_MODEL_CACHE.clear()
+        ai._AUTO_CANDIDATOS_CACHE.clear()
+        ai.list_models = lambda base, api_key=None, timeout=6: [
+            "meta-llama/llama-3.3-70b-instruct:free", "deepseek/deepseek-v3:free"]
+        modelos = []
+
+        class Resp:
+            def __init__(self, data):
+                self.data = data
+
+            def read(self):
+                return self.data
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+        def fake(req, timeout=0):
+            body = json.loads(req.data.decode("utf-8"))
+            modelos.append(body["model"])
+            if len(modelos) == 1:
+                raise urllib.error.HTTPError(req.full_url, 429, "limit", {},
+                                             io.BytesIO(b'{"error":{"message":"rate limited"}}'))
+            return Resp(json.dumps({"choices": [{"message": {"content": "ok"}}]}).encode("utf-8"))
+
+        ai.urllib.request.urlopen = fake
+        try:
+            cfg = {"mode": "openrouter", "providers": {
+                "openrouter": {"base_url": "http://x/v1", "api_key": "k", "model": "auto"}}}
+            out = ai.chat([{"role": "user", "content": "oi"}], cfg=cfg, timeout=5)
+            self.assertEqual(out, "ok")
+            self.assertEqual(modelos, ["deepseek/deepseek-v3:free",
+                                       "meta-llama/llama-3.3-70b-instruct:free"])
+        finally:
+            ai.urllib.request.urlopen = orig_url
+            ai.list_models = orig_list
+            ai._AUTO_MODEL_CACHE.clear()
+            ai._AUTO_CANDIDATOS_CACHE.clear()
+
+    def test_yt_js_runtime_opts(self):
+        from shortsedit import ytmeta
+        orig = ytmeta.shutil.which
+        ytmeta.shutil.which = lambda n: "C:/node.exe" if n == "node" else None
+        try:
+            opts = ytmeta.js_runtime_opts()
+            self.assertIn("node", opts["js_runtimes"])
+        finally:
+            ytmeta.shutil.which = orig
+
+    def test_tokens_por_secao(self):
+        txt = "instrucoes base\n\n## Videos locais\n" + ("a" * 400) + "\n\n## Trechos\n" + ("b" * 80)
+        secoes = ai.contexto_por_secao(txt)
+        self.assertEqual([s["secao"] for s in secoes], ["instrucoes", "Videos locais", "Trechos"])
+        self.assertEqual(sum(s["chars"] for s in secoes), len(txt))
+        self.assertGreater(secoes[1]["tokens"], 100)
+        self.assertEqual(ai.contar_tokens("abcd" * 10), 10)
+
+    def test_clean_url_remove_playlist(self):
+        from shortsedit import ytmeta
+        self.assertEqual(
+            ytmeta.clean_url("https://www.youtube.com/watch?v=Yoa6i9rEXkk&list=RDYoa6i9rEXkk&start_radio=1"),
+            "https://www.youtube.com/watch?v=Yoa6i9rEXkk")
+        self.assertEqual(ytmeta.clean_url("https://youtu.be/Yoa6i9rEXkk?list=RDx"),
+                         "https://www.youtube.com/watch?v=Yoa6i9rEXkk")
+        self.assertEqual(ytmeta.clean_url("https://www.youtube.com/shorts/Yoa6i9rEXkk"),
+                         "https://www.youtube.com/watch?v=Yoa6i9rEXkk")
+        self.assertEqual(ytmeta.clean_url("https://www.instagram.com/reels/abc/"),
+                         "https://www.instagram.com/reels/abc/")
 
     def test_tags_para_e_conflitos(self):
         dados = {"Musica X.mp4": ["#sensual", "#festejo"], "Romantica.mp4": ["#romantico"]}
@@ -146,9 +311,15 @@ class TestTagsIA(unittest.TestCase):
                 finally:
                     ai.chat = orig
                 self.assertIn("funcao narrativa", capturado["content"])
+                self.assertIn("tempo de corte", capturado["content"])
                 self.assertTrue(os.path.isfile(caminho))
                 self.assertIn("Abertura", texto)
                 self.assertEqual(len(roteiros.listar()), 2)
+                desc = ai.describe_plan({"titulo": "x", "sugestoes_download": [
+                    {"busca": "Overworld - Super Mario Bros. 2", "inicio": "0:00",
+                     "fim": "0:12", "para": "abertura"}]})
+                self.assertIn("Sugestoes para baixar", desc)
+                self.assertIn("0:00-0:12", desc)
             finally:
                 os.chdir(old)
 

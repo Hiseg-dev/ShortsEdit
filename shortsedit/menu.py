@@ -148,10 +148,12 @@ def trecho_text(mp4):
 
 
 def video_title(path):
-    stem = os.path.splitext(os.path.basename(path))[0]
-    vid = stem.split("_")[0]
-    j = os.path.join("meta", "youtube", vid + ".json")
-    if os.path.isfile(j):
+    try:
+        from . import links
+        j = links.meta_do_video(path)
+    except Exception:
+        j = None
+    if j and os.path.isfile(j):
         try:
             with open(j, encoding="utf-8") as fp:
                 return json.load(fp).get("title")
@@ -405,20 +407,47 @@ def render_trecho_mp4(group):
     start = max(0.0, float(first["start"]))
     end = min(float(last["end"]), dur)
     clip = max(end - start, 0.5)
-    base = os.path.splitext(first["_path"])[0]
-    label = " / ".join(t["text"] for t in group)
+    label = " / ".join(str(t.get("text") or "") for t in group).strip(" /")
+    from .naming import proximo_nome
+    from .trechos import titulo_curto
+    folder = os.path.dirname(first["_path"]) or TRECHOS
+    nome_original = label or f"{titulo_curto(src)} {start:g}-{end:g}s"
+    out = proximo_nome("TRC", nome_original, folder, ".mp4", raiz=TRECHOS)
+    new_base = os.path.splitext(out)[0]
     if len(group) == 1:
-        out = base + ".mp4"
+        old_json = first["_path"]
+        old_base = os.path.splitext(old_json)[0]
+        if re.match(r"^\d{3}TRC_", os.path.basename(old_base)) and old_base != new_base:
+            for ext in (".mp4", ".txt"):
+                try:
+                    if os.path.isfile(old_base + ext):
+                        os.remove(old_base + ext)
+                except OSError:
+                    pass
         print(f"  Gerando trecho: {label[:70]} -> {out}")
         render_clips([(src, start, clip)], out, text=group[0]["text"], fade=0.25)
+        if old_json != new_base + ".json" and os.path.isfile(old_json):
+            try:
+                from . import tags
+                dados = tags.carregar()
+                pasta = os.path.basename(folder)
+                old_key = f"{pasta}/{os.path.basename(old_base)}.mp4"
+                new_key = f"{pasta}/{os.path.basename(new_base)}.mp4"
+                if old_key in dados:
+                    dados[new_key] = dados.pop(old_key)
+                    tags.salvar(dados)
+            except Exception:
+                pass
+            os.replace(old_json, new_base + ".json")
     else:
-        out = base + f"_+{len(group)}.mp4"
-        texts = [(max(float(t["start"]) - start, 0.0), min(float(t["end"]) - start, clip), t["text"])
-                 for t in group]
+        texts = [(max(float(t["start"]) - start, 0.0), min(float(t["end"]) - start, clip),
+                  t["text"]) for t in group]
         print(f"  Gerando trecho ({len(group)} frases): {label[:70]} -> {out}")
         render_clips([(src, start, clip)], out, texts=texts, fade=0.25)
-        with open(base + f"_+{len(group)}.txt", "w", encoding="utf-8") as fp:
-            fp.write(label)
+        rec = {"video": first["video"], "start": round(start, 2), "end": round(end, 2),
+               "text": label, "lrc": "", "origem": "unido"}
+        with open(new_base + ".json", "w", encoding="utf-8") as fp:
+            json.dump(rec, fp, ensure_ascii=False, indent=2)
     return out
 
 
@@ -705,16 +734,18 @@ def main():
         except Quit:
             return
 
-        if len(clips) == 1:
-            stem = os.path.splitext(os.path.basename(clips[0][0]))[0][:30].strip()
-            base = f"{stem}_{clips[0][1]:g}-{clips[0][1] + clips[0][2]:g}"
-        else:
-            base = "mix_" + "_".join(f"{s:g}-{s + d:g}" for _, s, d in clips)
+        from .naming import proximo_nome
+        titulos = []
+        for p in srcs:
+            t = video_title(p) or os.path.splitext(os.path.basename(p))[0]
+            if t and t not in titulos:
+                titulos.append(t)
+        base_nome = titulos[0] if len(clips) == 1 else "Mix " + " + ".join(titulos[:2])
 
         for rec, suffix in recipes:
             resolver_texto_efeito(rec, contexto_dos_arquivos(srcs),
                                   tem_letra=any(is_trecho_mp4(s) for s in srcs))
-            out = os.path.join(OUT, base + suffix + ".mp4")
+            out = proximo_nome("OUT", base_nome + suffix, OUT, ".mp4", raiz="out")
             print(f"\n  {title('GERANDO')} {out}")
             render_clips(clips, out, **rec)
         print(ok("\n  Pronto."))

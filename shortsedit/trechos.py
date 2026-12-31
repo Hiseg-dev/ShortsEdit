@@ -53,10 +53,12 @@ def safe_name(stem):
 
 
 def video_title(path):
-    stem = os.path.splitext(os.path.basename(str(path)))[0]
-    vid = stem.split("_")[0]
-    j = os.path.join("meta", "youtube", vid + ".json")
-    if os.path.isfile(j):
+    try:
+        from . import links
+        j = links.meta_do_video(path)
+    except Exception:
+        j = None
+    if j and os.path.isfile(j):
         try:
             with open(j, encoding="utf-8") as fp:
                 return json.load(fp).get("title")
@@ -82,7 +84,7 @@ def make_trechos(video, lrc, offset=0.0, folder_name=None):
     folder = _trecho_folder(video, folder_name)
     os.makedirs(folder, exist_ok=True)
     for f in os.listdir(folder):
-        if f.startswith(("tempo_", "cena_", "manual_")):
+        if f.startswith(("tempo_", "cena_", "manual_", "capitulo_")) or re.match(r"^\d{3}TRC_", f):
             continue
         if f.endswith((".json", ".mp4", ".txt")):
             os.remove(os.path.join(folder, f))
@@ -191,6 +193,86 @@ def make_trechos_tempo(video, dur=8.0, passo=None, inicio=0.0, fim=None,
             segs.append((t, e))
         t += passo
     return _escrever_trechos(video, segs, "tempo_", "tempo", folder_name)
+
+
+_TS_LINE = re.compile(r"^\s*(?:[-*]\s*)?(\d{1,2}:\d{2}(?::\d{2})?)\s*[-–—:|]?\s+(.+?)\s*$")
+
+
+def _ts_segundos(t):
+    partes = [int(x) for x in str(t).split(":")]
+    if len(partes) == 2:
+        return partes[0] * 60 + partes[1]
+    return partes[0] * 3600 + partes[1] * 60 + partes[2]
+
+
+def parse_capitulos(texto=""):
+    """Extrai [(segundos, titulo)] de linhas tipo '06:15 - Roxette - Listen To Your Heart'."""
+    out = []
+    for line in str(texto or "").splitlines():
+        m = _TS_LINE.match(line)
+        if not m:
+            continue
+        t = float(_ts_segundos(m.group(1)))
+        titulo = m.group(2).strip(" -–—:|")
+        if titulo and (not out or t > out[-1][0]):
+            out.append((t, titulo))
+    return out
+
+
+def capitulos_do_video(video):
+    try:
+        from . import links
+        j = links.meta_do_video(video)
+    except Exception:
+        j = None
+    if not j or not os.path.isfile(j):
+        return []
+    try:
+        with open(j, encoding="utf-8") as fp:
+            rec = json.load(fp)
+    except Exception:
+        return []
+    caps = []
+    for c in rec.get("chapters") or []:
+        try:
+            t = float(c.get("start_time") or 0)
+            titulo = str(c.get("title") or "").strip()
+        except Exception:
+            continue
+        if titulo:
+            caps.append((t, titulo))
+    if caps:
+        return sorted(caps)
+    return parse_capitulos(rec.get("description") or "")
+
+
+def make_trechos_capitulos(video, capitulos=None, folder_name=None, duracao_max=None):
+    """Cria um trecho por capitulo/faixa da descricao (titulo vira o texto do trecho).
+    duracao_max limita o tamanho de cada trecho (0/None = capitulo inteiro)."""
+    caps = capitulos if capitulos is not None else capitulos_do_video(video)
+    caps = sorted((float(t), str(txt).strip()) for t, txt in caps if str(txt).strip())
+    folder = _trecho_folder(video, folder_name)
+    if not caps:
+        return folder, 0
+    dur = probe_duration(video)
+    os.makedirs(folder, exist_ok=True)
+    _limpar_prefixo(folder, "capitulo_")
+    n = 0
+    for i, (t, titulo) in enumerate(caps):
+        fim = caps[i + 1][0] if i + 1 < len(caps) else dur
+        ini = max(0.0, min(t, dur))
+        fim = min(fim, dur)
+        if duracao_max and float(duracao_max) > 0:
+            fim = min(fim, ini + float(duracao_max))
+        if fim - ini < 0.5:
+            continue
+        n += 1
+        rec = {"video": video, "start": round(ini, 2), "end": round(fim, 2), "text": titulo,
+               "lrc": "", "origem": "capitulo"}
+        name = f"capitulo_{n:02d}_{int(ini // 60):02d}m{int(ini % 60):02d}s.json"
+        with open(os.path.join(folder, name), "w", encoding="utf-8") as fp:
+            json.dump(rec, fp, ensure_ascii=False, indent=2)
+    return folder, n
 
 
 def make_trechos_manual(video, faixas, folder_name=None):

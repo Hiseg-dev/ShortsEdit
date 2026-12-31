@@ -155,12 +155,65 @@ execucoes):
 }
 ```
 
+## Workspace em RAM e backups
+
+Durante a execucao o app mantem em memoria um espelho dos arquivos-texto da pasta de trabalho
+(`.json`, `.txt`, `.md`, `.lrc`, `.srt`, etc., exceto segredos como `ai_config.json` e cookies)
+com livro-caixa (`meta/workspace_journal.jsonl`) das mudancas. O disco continua sendo a fonte
+da verdade (write-through); mudancas feitas por outros modulos sao detectadas por `mtime/hash`
+e um backup zip e salvo em `meta/backups/workspace_<data>_<motivo>.zip` a cada ~60s se algo
+mudou, ao fechar o app e manualmente:
+
+```powershell
+.venv\Scripts\python.exe -m shortsedit.workspace --backup
+.venv\Scripts\python.exe -m shortsedit.workspace --listar
+.venv\Scripts\python.exe -m shortsedit.workspace --restaurar <zip|ultimo>
+```
+
+Ficam os 10 backups mais recentes.
+
+O Assistente IA (chat) pode chamar ferramentas (`shortsedit/tools.py`) respondendo com um bloco
+JSON `{"ferramenta": "...", "args": {...}}`: `workspace_listar`, `workspace_ler`,
+`workspace_buscar`, `workspace_validar` (json invalido, links/tags/trechos/roteiros),
+`workspace_escrever` (faz backup antes), `listar_videos` e `gerar_trechos_lote`
+(`tempo`, `cenas`, `capitulos`, `manual`). O resultado volta para o modelo e ele conclui a
+resposta; a lista de arquivos do app atualiza depois. Para pedidos que viram plano JSON
+executavel (`Pedir mix`) ou `.md`, o modelo ainda recebe as fontes direto no prompt.
+
+## Nomeacao de arquivos
+
+Videos baixados e renderizados seguem `[indice]_[nome_original]_[data].mp4`, onde:
+- `indice` = 3 numeros + tipo (`ENT` download, `TRC` trecho renderizado, `OUT` render final),
+  sequencial por tipo (ex.: `001ENT`, `002TRC`, `003OUT`);
+- `nome_original` = titulo do video/roteiro/trecho (sanitizado);
+- `data` = `YYYYMMDD`.
+
+Os metadados em `meta/youtube/` (`.json` e `.jpg`) usam o mesmo nome-base do video
+(`001ENT_Titulo_20261230.json/.jpg`); o `meta/links.json` guarda o mapa arquivo -> id. Nomes
+antigos por id continuam funcionando. Trechos renderizados renomeiam o `.json` do trecho junto
+com o `.mp4` (mantendo as tags).
+
+Para migrar arquivos antigos nomeados por id:
+
+```powershell
+.venv\Scripts\python.exe -m shortsedit.migrar
+```
+
+A migracao renomeia videos, `.srt`, metadados/thumbs e atualiza `links.json`, `tags.json`,
+`thumbs_map.json`, `trechos/*.json` e `meta/roteiros/*.json`; antes cria um backup em
+`meta/backup_nomes_<data>.zip`.
+
 ## Trechos em lote
 
 A janela **Trechos (lote)...** (secao 2) usa os videos selecionados na janela principal:
 
 - **tempo**: cortes fixos por `Duracao`, `Passo` e `Inicio` (segundos);
 - **cenas**: cortes por mudanca de cena detectada pelo FFmpeg (`showinfo`), respeitando duracao;
+- **capitulos**: le os timestamps da descricao do YouTube (`0:00 - Artista - Musica`) ou os
+  `chapters` salvos em `meta/youtube/<id>.json` e cria um trecho por capitulo, ja com o titulo da
+  faixa como texto (origem `capitulo`); o campo **Duracao (s)** limita o tamanho de cada trecho
+  (0 = capitulo inteiro). No fallback automatico (sem letra) o limite e o campo **Fim** da
+  secao 2 (padrao 10s; use `0` para o capitulo inteiro);
 - gera `.json` em `trechos/<titulo-do-video>/` com `origem` (`letra`/`tempo`/`cena`/`manual`)
   e texto opcional;
 - lista com filtro por video/texto/tag, preview, **Selecionar video todo**, **Rotular
@@ -247,6 +300,9 @@ link salvo do video selecionado; no menu, o link salvo aparece como padrao.
 
 - `speed`: slow (0.5 a 2.0) ou sem slow (audio com `atempo`, mantem o tom)
 - `split`: video duplicado em cima/baixo (desativado automaticamente em trecho mp4 com letra)
+- `cards` (Cartas): abertura que fatia o quadro wide (16:9) em 3 tiras verticais, entra com elas
+  da esquerda para a direita como cartas de baralho e faz flip horizontal em sequencia antes de
+  voltar ao clipe normal (ignorado quando o ciclo de efeitos esta ativo)
 - `color`: vivido, filme, mono, quente, frio
 - `zoom`: `in` (fixo 1.15x) ou `pan`
 - `frame`: `borda` (moldura branca)
@@ -276,6 +332,13 @@ link salvo do video selecionado; no menu, o link salvo aparece como padrao.
 - Trechos: cada linha vira `trechos/<musica>/NN_mmss.json`; da para gerar mp4 com a letra
   gravada, incluindo frases em sequencia (intervalo `13-18` no menu / "Unir selecionados" na GUI)
 - Ajuste de sincronia (offset em segundos) no download da letra
+
+## Downloads do YouTube (cookies e solver JS)
+
+O yt-dlp atual usa `yt-dlp-ejs` + um runtime JavaScript para resolver os desafios (n/signature) do
+YouTube; sem isso o video aparece so com storyboards ou "nenhum formato baixavel". O app habilita
+automaticamente Node.js, Deno, Bun ou QuickJS que estiver no PATH — instale o Node.js (recomendado)
+ou o Deno.
 
 ## Downloads do YouTube (cookies)
 
@@ -309,13 +372,21 @@ e qual esta ativo:
     "local":    {"base_url": "http://127.0.0.1:8080/v1", "model": "local-model", "api_key": "no-key"},
     "openai":   {"base_url": "https://api.openai.com/v1", "model": "gpt-4o-mini", "api_key": ""},
     "deepseek": {"base_url": "https://api.deepseek.com/v1", "model": "deepseek-chat", "api_key": ""},
-    "gemini":   {"base_url": "https://generativelanguage.googleapis.com/v1beta/openai", "model": "gemini-2.0-flash", "api_key": ""}
+    "gemini":   {"base_url": "https://generativelanguage.googleapis.com/v1beta/openai", "model": "gemini-2.0-flash", "api_key": ""},
+    "openrouter": {"base_url": "https://openrouter.ai/api/v1", "model": "auto", "api_key": ""}
   }
 }
 ```
 
 - `mode` e o provedor ativo; pela janela **Config. IA** da para adicionar outros compativeis
   com OpenAI (groq, openrouter, mistral...), testar o servidor e detectar o modelo local
+- **Modelo automatico**: deixe o campo Modelo vazio ou `auto` que o app lista `/models` do
+  provedor (com o API key) e escolhe um modelo de chat disponivel; a janela Config. IA tambem
+  tem links para obter chave/console de cada provedor
+- `model = "auto"` e resolvido na primeira chamada e fica em cache no processo
+- `max_tokens` padrao 4096 (ajustavel por `SHORTSEDIT_AI_MAX_TOKENS` ou `"max_tokens"` no
+  `ai_config.json`); se o provedor responder 402 dizendo quantos tokens da para pagar, o app
+  reenvia automaticamente com esse limite
 - Qualquer servidor compativel com OpenAI funciona: llama.cpp `llama-server`, Ollama,
   OpenAI, DeepSeek, Gemini (endpoint de compatibilidade)
 - Variaveis: `SHORTSEDIT_AI_PROVIDER`, `SHORTSEDIT_AI_MODE`, `SHORTSEDIT_AI_BASE`,

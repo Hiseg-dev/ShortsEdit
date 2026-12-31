@@ -18,7 +18,8 @@ from .editor import (AUDIO_STYLES, EMOJI_AVATAR_DIR, PRESETS, TEXT_ANIMS, TEXT_C
                      resolver_texto_efeito)
 from .menu import (TRECHOS, VIDEO_EXTS, _natural_key, available_trechos, is_trecho_mp4,
                    render_trecho_mp4, trecho_text, trechos_for, video_title)
-from .trechos import make_trechos, make_trechos_tempo, safe_name
+from .trechos import (capitulos_do_video, make_trechos, make_trechos_capitulos, make_trechos_tempo,
+                      safe_name)
 
 OUT = os.path.join("out", "menu")
 _HERE = os.path.dirname(os.path.abspath(__file__))
@@ -41,19 +42,19 @@ def aplicar_icone(win):
 THEMES = {
     "neon": {
         "BG": "#120f2b", "PANEL": "#1a1640", "FIELD": "#0d0b22", "FG": "#ece9ff",
-        "MUTED": "#9a93c9", "BORDER": "#3a3170", "ACCENT": "#e94fb5",
+        "CHAT_FG": "#c7c2e0", "MUTED": "#9a93c9", "BORDER": "#3a3170", "ACCENT": "#e94fb5",
         "ACCENT_HOVER": "#ff6fc9", "ACCENT2": "#38d6e8", "BTN": "#2a2358",
         "BTN_HOVER": "#3a3178", "SEL": "#4c3a8f",
     },
     "azul": {
         "BG": "#0a1424", "PANEL": "#11223a", "FIELD": "#07101d", "FG": "#e8f2ff",
-        "MUTED": "#8ea8c9", "BORDER": "#274a73", "ACCENT": "#3fa9ff",
+        "CHAT_FG": "#c2d2e6", "MUTED": "#8ea8c9", "BORDER": "#274a73", "ACCENT": "#3fa9ff",
         "ACCENT_HOVER": "#73c2ff", "ACCENT2": "#7fe3ff", "BTN": "#173253",
         "BTN_HOVER": "#244a78", "SEL": "#2d5f9c",
     },
     "verde": {
         "BG": "#0a1812", "PANEL": "#11261b", "FIELD": "#07130c", "FG": "#e8fff1",
-        "MUTED": "#8fb8a1", "BORDER": "#2b5a42", "ACCENT": "#39d98a",
+        "CHAT_FG": "#c1dbcd", "MUTED": "#8fb8a1", "BORDER": "#2b5a42", "ACCENT": "#39d98a",
         "ACCENT_HOVER": "#66f0aa", "ACCENT2": "#8fe8c0", "BTN": "#173d2a",
         "BTN_HOVER": "#24593e", "SEL": "#2d7a52",
     },
@@ -64,6 +65,7 @@ BG = THEMES["neon"]["BG"]
 PANEL = THEMES["neon"]["PANEL"]
 FIELD = THEMES["neon"]["FIELD"]
 FG = THEMES["neon"]["FG"]
+CHAT_FG = THEMES["neon"]["CHAT_FG"]
 MUTED = THEMES["neon"]["MUTED"]
 BORDER = THEMES["neon"]["BORDER"]
 ACCENT = THEMES["neon"]["ACCENT"]
@@ -75,9 +77,9 @@ SEL = THEMES["neon"]["SEL"]
 
 
 def set_palette(name):
-    global BG, PANEL, FIELD, FG, MUTED, BORDER, ACCENT, ACCENT_HOVER, ACCENT2, BTN, BTN_HOVER, SEL
+    global BG, PANEL, FIELD, FG, CHAT_FG, MUTED, BORDER, ACCENT, ACCENT_HOVER, ACCENT2, BTN, BTN_HOVER, SEL
     p = THEMES.get(name, THEMES["neon"])
-    BG, PANEL, FIELD, FG, MUTED = p["BG"], p["PANEL"], p["FIELD"], p["FG"], p["MUTED"]
+    BG, PANEL, FIELD, FG, CHAT_FG, MUTED = p["BG"], p["PANEL"], p["FIELD"], p["FG"], p["CHAT_FG"], p["MUTED"]
     BORDER, ACCENT, ACCENT_HOVER, ACCENT2 = p["BORDER"], p["ACCENT"], p["ACCENT_HOVER"], p["ACCENT2"]
     BTN, BTN_HOVER, SEL = p["BTN"], p["BTN_HOVER"], p["SEL"]
     return p
@@ -157,6 +159,8 @@ def apply_theme(root, _name=None):
               foreground=[("disabled", BG)])
     style.configure("TEntry", fieldbackground=FIELD, foreground=FG, insertcolor=FG,
                     selectbackground=SEL, selectforeground=FG)
+    style.configure("Tall.TEntry", fieldbackground=FIELD, foreground=FG, insertcolor=FG,
+                    selectbackground=SEL, selectforeground=FG, padding=(8, 5))
     style.configure("TCombobox", fieldbackground=FIELD, background=PANEL, foreground=FG,
                     arrowcolor=ACCENT2, selectbackground=SEL, selectforeground=FG, bordercolor=BORDER)
     style.map("TCombobox", fieldbackground=[("readonly", FIELD)], foreground=[("readonly", FG)],
@@ -219,6 +223,10 @@ class App(tk.Tk):
         self.paths = paths
         self.workdir = paths.init_workdir()
         self.emoji_avatares = ensure_emoji_avatars()
+        from .workspace import Workspace
+        self.workspace = Workspace(".")
+        self.workspace.carregar()
+        self.protocol("WM_DELETE_WINDOW", self._on_close)
         self.title("ShortsEdit - editor de videos para status")
         self.geometry("1000x870")
         self.minsize(900, 780)
@@ -297,7 +305,7 @@ class App(tk.Tk):
                            ("Fade (s)", self.var_fade)):
             ttk.Label(frm_t, text=label).pack(side="left")
             ttk.Entry(frm_t, textvariable=var, width=8).pack(side="left", padx=(2, 12))
-        ttk.Button(frm_t, text="Criar trecho (mp4 com letra)", command=self.on_criar_trecho).pack(
+        ttk.Button(frm_t, text="Criar trecho (mp4)", command=self.on_criar_trecho).pack(
             side="left", padx=(8, 0))
         ttk.Button(frm_t, text="Trechos (lote)...", command=self.open_trechos).pack(
             side="left", padx=(6, 0))
@@ -311,6 +319,7 @@ class App(tk.Tk):
         self.var_mode = tk.StringVar(value="controlado")
         self.var_speed = tk.StringVar(value="0.8")
         self.var_split = tk.BooleanVar(value=False)
+        self.var_cards = tk.BooleanVar(value=False)
         self.var_color = tk.StringVar(value="auto")
         self.var_zoom = tk.StringVar(value="nenhum")
         self.var_frame = tk.StringVar(value="nenhuma")
@@ -383,12 +392,14 @@ class App(tk.Tk):
         self.cb_emoji_av.pack(side="left", padx=(4, 0))
         self.cb_emoji_av.bind("<<ComboboxSelected>>", self.pick_emoji_avatar)
         ttk.Checkbutton(frm_opt, text="Split topo/baixo", variable=self.var_split).grid(
-            row=per + 1, column=0, columnspan=4, sticky="w", pady=2)
+            row=per + 1, column=0, columnspan=2, sticky="w", pady=2)
+        ttk.Checkbutton(frm_opt, text="Cartas (3 tiras + flip)", variable=self.var_cards).grid(
+            row=per + 1, column=2, columnspan=2, sticky="w", pady=2)
 
         frm_yt = ttk.LabelFrame(mid, text="4) YouTube (link)", padding=6)
         frm_yt.pack(side="left", fill="y", padx=(6, 0))
         self.var_link = tk.StringVar(value="")
-        ttk.Entry(frm_yt, textvariable=self.var_link, width=38).pack(anchor="w")
+        ttk.Entry(frm_yt, textvariable=self.var_link, width=38, style="Tall.TEntry").pack(anchor="w")
         ttk.Label(frm_yt, text="Cookies .txt (opcional, p/ 'not a bot')").pack(anchor="w", pady=(6, 0))
         row_c = ttk.Frame(frm_yt, style="Panel.TFrame")
         row_c.pack(fill="x")
@@ -418,6 +429,22 @@ class App(tk.Tk):
                            font=("Consolas", 9), padx=6, pady=4)
         self.log.pack(fill="both", expand=False)
         self.after(100, self.drain)
+        self.after(30000, self._ws_tick)
+
+    def _ws_tick(self):
+        try:
+            self.workspace.talvez_backup(intervalo=60)
+        except Exception:
+            pass
+        self.after(30000, self._ws_tick)
+
+    def _on_close(self):
+        try:
+            if self.workspace.sincronizar() or self.workspace.dirty:
+                self.workspace.backup("saida")
+        except Exception:
+            pass
+        self.destroy()
 
     def select_tab(self, key):
         frm = self.tab_frames.get(key)
@@ -490,6 +517,8 @@ class App(tk.Tk):
             return
         self.workdir = wd
         self.emoji_avatares = ensure_emoji_avatars()
+        self.workspace = type(self.workspace)(".")
+        self.workspace.carregar()
         self.cb_emoji_av.configure(values=("",) + tuple(self.emoji_avatares))
         self.refresh_dir_label()
         self.refresh_files()
@@ -533,6 +562,10 @@ class App(tk.Tk):
         for path, label in collect_videos():
             self.entry_paths.append(path)
             self.files_lb.insert("end", label)
+        try:
+            self.workspace.sincronizar()
+        except Exception:
+            pass
 
     def selected(self):
         return [self.entry_paths[i] for i in self.files_lb.curselection()]
@@ -626,11 +659,25 @@ class App(tk.Tk):
             return
         trechos = trechos_for(files)
         if not trechos:
-            messagebox.showinfo("ShortsEdit", "Nenhum trecho com letra para este arquivo.\n"
-                                               "Use 'Baixar letra + trechos' primeiro.")
+            from .ytclip import parse_time
+            raw_fim = str(self.var_end.get()).strip()
+            cap_cap = parse_time(raw_fim) if raw_fim else 10.0
+            if cap_cap is None or cap_cap < 0:
+                cap_cap = 10.0
+            for f in files:
+                if not is_trecho_mp4(f) and capitulos_do_video(f):
+                    folder, n = make_trechos_capitulos(f, duracao_max=cap_cap)
+                    lim = f"de ate {cap_cap:g}s" if cap_cap > 0 else "inteiros"
+                    self.log_line(f"sem letra: {n} trecho(s) {lim} por capitulos -> {folder}")
+            trechos = trechos_for(files)
+        if not trechos:
+            messagebox.showinfo("ShortsEdit",
+                                "Nenhum trecho para este arquivo.\n"
+                                "Use 'Trechos (lote)...' (tempo, cenas ou capitulos) "
+                                "ou baixe a letra primeiro.")
             return
         dlg = tk.Toplevel(self)
-        dlg.title("Criar trecho (mp4 com letra)")
+        dlg.title("Criar trecho (mp4)")
         dlg.configure(bg=BG)
         dlg.transient(self)
         ttk.Label(dlg, text="Selecione um ou mais trechos (Ctrl/Shift):",
@@ -689,6 +736,7 @@ class App(tk.Tk):
         data = {
             "mode": self.var_mode.get(), "start": self.var_start.get(), "end": self.var_end.get(),
             "fade": self.var_fade.get(), "speed": self.var_speed.get(), "split": self.var_split.get(),
+            "cards": self.var_cards.get(),
             "color": self.var_color.get(), "zoom": self.var_zoom.get(), "frame": self.var_frame.get(),
             "style": self.var_style.get(), "font": self.var_font.get(),
             "text_color": self.var_text_color.get(), "texture": self.var_texture.get(),
@@ -748,7 +796,12 @@ class App(tk.Tk):
                 messagebox.showwarning("ShortsEdit", "Informe o link do YouTube.")
                 return
         self._save_cookies_cfg()
-        self.run_bg(lambda: self.do_lyrics(files[0], url))
+        from .ytclip import parse_time
+        raw_fim = str(self.var_end.get()).strip()
+        cap_cap = parse_time(raw_fim) if raw_fim else 10.0
+        if cap_cap is None or cap_cap < 0:
+            cap_cap = 10.0
+        self.run_bg(lambda: self.do_lyrics(files[0], url, duracao_capitulos=cap_cap))
 
     def do_generate(self, files, data):
         from .ytclip import parse_time
@@ -801,6 +854,7 @@ class App(tk.Tk):
             rec = dict(
                 speed=speed,
                 split=False if has_trecho else bool(data["split"]),
+                cards=bool(data.get("cards")),
                 color=None if data["color"] == "nenhum" else data["color"],
                 zoom=None if data["zoom"] == "nenhum" else data["zoom"],
                 frame=None if data["frame"] == "nenhuma" else data["frame"],
@@ -821,13 +875,15 @@ class App(tk.Tk):
             )
             resolver_texto_efeito(rec, contexto_dos_arquivos(files), tem_letra=has_trecho)
             recipes = [(rec, "")]
-        if len(clips) == 1:
-            stem = os.path.splitext(os.path.basename(clips[0][0]))[0][:30].strip()
-            base = f"{stem}_{clips[0][1]:g}-{clips[0][1] + clips[0][2]:g}"
-        else:
-            base = "mix_" + "_".join(f"{s:g}-{s + d:g}" for _, s, d in clips)
+        from .naming import proximo_nome
+        titulos = []
+        for p in files:
+            t = video_title(p) or os.path.splitext(os.path.basename(p))[0]
+            if t and t not in titulos:
+                titulos.append(t)
+        base_nome = titulos[0] if len(clips) == 1 else "Mix " + " + ".join(titulos[:2])
         for rec, suffix in recipes:
-            out = os.path.join(OUT, base + suffix + ".mp4")
+            out = proximo_nome("OUT", base_nome + suffix, OUT, ".mp4", raiz="out")
             self.log_line(f"gerando {out} ...")
             render_clips(clips, out, **rec)
             self.log_line(f"pronto: {out}")
@@ -856,7 +912,7 @@ class App(tk.Tk):
         out = download_clip(url, start, end, rec, full=full or (start <= 0 and end >= dur - 0.5))
         self.log_line(f"baixado: {out} ({probe_duration(out):.1f}s)")
 
-    def do_lyrics(self, src, url):
+    def do_lyrics(self, src, url, duracao_capitulos=10.0):
         from . import lyrics as lyr
         from .ytmeta import fetch as yt_fetch, save_record
         rec = yt_fetch(url)
@@ -869,17 +925,34 @@ class App(tk.Tk):
             self.log_line(f"aviso: {motivo}; seguindo com a letra de '{titulo_link}'")
         from . import links
         links.registrar_rec(rec, arquivo=src)
-        save_record(rec)
+        save_record(rec, arquivo_video=src)
         dur = probe_duration(src)
+
+        def capitulos_fallback():
+            if not capitulos_do_video(src):
+                return False
+            folder, n = make_trechos_capitulos(src, duracao_max=duracao_capitulos)
+            lim = (f"de ate {float(duracao_capitulos):g}s"
+                   if duracao_capitulos and float(duracao_capitulos) > 0 else "inteiros")
+            self.log_line(f"sem letra unica; usando capitulos da descricao: "
+                          f"{n} trecho(s) {lim} -> {folder}")
+            return True
+
         res = lyr.find_and_save(f"{titulo_link} {rec.get('channel') or ''}".strip(), duration=dur)
         if not res:
+            if capitulos_fallback():
+                return
             raise ValueError("letra nao encontrada")
         rotulo_letra = f"{res['record'].get('artistName') or ''} - {res['record'].get('trackName') or ''}".strip(" -")
         if lyr.titulos_batem(titulo_link, rotulo_letra) is False:
+            if capitulos_fallback():
+                return
             raise ValueError(f"a letra encontrada ('{rotulo_letra}') nao bate com o titulo do link "
                              f"('{titulo_link}')")
         self.log_line(f"letra: {rotulo_letra}")
         if not res["lrc"]:
+            if capitulos_fallback():
+                return
             raise ValueError("sem letra sincronizada para gerar trechos")
         ttl = video_title(src)
         folder_name = safe_name(ttl.split(" - ", 1)[-1])[:50].strip() if ttl else None
@@ -888,12 +961,29 @@ class App(tk.Tk):
         self.log_line(f"{n} trecho(s) -> {folder}; legenda: {srt}")
 
 
+API_LINKS = [
+    ("OpenAI", "https://platform.openai.com/api-keys"),
+    ("DeepSeek", "https://platform.deepseek.com/api_keys"),
+    ("Gemini", "https://aistudio.google.com/app/apikey"),
+    ("OpenRouter", "https://openrouter.ai/keys"),
+    ("Groq", "https://console.groq.com/keys"),
+    ("Mistral", "https://console.mistral.ai/api-keys"),
+    ("Ollama (local)", "https://ollama.com"),
+    ("llama.cpp", "https://github.com/ggml-org/llama.cpp"),
+]
+
+
 class SettingsDialog(tk.Toplevel):
     def __init__(self, master):
         super().__init__(master)
         self.title("Configuracoes da IA")
+        self.geometry("800x470")
+        self.minsize(740, 440)
         self.configure(bg=BG)
-        self.transient(master)
+        try:
+            self.transient(master.winfo_toplevel())
+        except Exception:
+            pass
         self.app = master
         from . import ai
         self.ai = ai
@@ -911,28 +1001,40 @@ class SettingsDialog(tk.Toplevel):
                   font=("Segoe UI", 15, "bold")).grid(row=0, column=0, columnspan=3, sticky="w", pady=(0, 8))
         ttk.Label(body, text="Provedores conectados (varios ao mesmo tempo)").grid(row=1, column=0, sticky="w")
         left = ttk.Frame(body, style="Panel.TFrame")
-        left.grid(row=2, column=0, rowspan=7, sticky="nsw", padx=(0, 10))
-        self.lb = tk.Listbox(left, height=9, width=16, exportselection=False, bg=FIELD, fg=FG,
+        left.grid(row=2, column=0, rowspan=8, sticky="nsw", padx=(0, 10))
+        pb = ttk.Frame(left, style="Panel.TFrame")
+        pb.pack(side="top", fill="x", pady=(0, 4))
+        ttk.Button(pb, text="+", width=3, command=self.add_provider).pack(side="left")
+        ttk.Button(pb, text="-", width=3, command=self.rm_provider).pack(side="left", padx=4)
+        ttk.Label(pb, text="provedor", style="Sub.TLabel").pack(side="left", padx=(4, 0))
+        self.lb = tk.Listbox(left, height=8, width=16, exportselection=False, bg=FIELD, fg=FG,
                              selectbackground=SEL, selectforeground=FG, highlightthickness=1,
                              highlightbackground=BORDER, highlightcolor=ACCENT2, relief="flat",
                              font=("Segoe UI", 10))
-        self.lb.pack(fill="both", expand=True)
+        self.lb.pack(side="top", fill="both", expand=True)
         self.lb.bind("<<ListboxSelect>>", self.on_select)
-        pb = ttk.Frame(left, style="Panel.TFrame")
-        pb.pack(fill="x", pady=(4, 0))
-        ttk.Button(pb, text="+", width=3, command=self.add_provider).pack(side="left")
-        ttk.Button(pb, text="-", width=3, command=self.rm_provider).pack(side="left", padx=4)
 
         ttk.Label(body, text="Provedor ativo").grid(row=2, column=1, sticky="w", pady=2)
         self.cb_active = ttk.Combobox(body, textvariable=self.var_active, state="readonly", width=20)
         self.cb_active.grid(row=2, column=2, sticky="w", padx=4)
         self.cb_active.bind("<<ComboboxSelected>>", lambda e: self.select_by_name(self.var_active.get()))
         row = 3
-        for k, label in (("base_url", "URL base"), ("model", "Modelo"), ("api_key", "API key/token")):
+        for k, label in (("base_url", "URL base"),
+                         ("model", "Modelo (auto = detectar)"),
+                         ("api_key", "API key/token")):
             ttk.Label(body, text=label).grid(row=row, column=1, sticky="w", pady=2)
             ttk.Entry(body, textvariable=self.vars[k], width=54,
                       show="*" if k == "api_key" else "").grid(row=row, column=2, sticky="w", padx=4)
             row += 1
+        frm_links = ttk.LabelFrame(body, text="Links para obter chave / console (clique para abrir)",
+                                   padding=6)
+        frm_links.grid(row=row, column=1, columnspan=2, sticky="we", pady=(6, 2))
+        for i, (nome, url) in enumerate(API_LINKS):
+            lbl = tk.Label(frm_links, text=nome, bg=PANEL, fg=ACCENT2, cursor="hand2",
+                           font=("Segoe UI", 9, "underline"))
+            lbl.grid(row=i // 4, column=i % 4, sticky="w", padx=(0, 12), pady=1)
+            lbl.bind("<Button-1>", lambda _e, u=url: webbrowser.open(u))
+        row += 1
         b2 = ttk.Frame(body, style="Panel.TFrame")
         b2.grid(row=row, column=2, sticky="w", pady=2)
         ttk.Button(b2, text="Testar", command=self.test_provider).pack(side="left")
@@ -972,7 +1074,10 @@ class SettingsDialog(tk.Toplevel):
         self.lb.selection_set(idx)
         self.lb.see(idx)
         for k, var in self.vars.items():
-            var.set(self.providers[name].get(k, ""))
+            valor = self.providers[name].get(k, "")
+            if k == "model" and not str(valor).strip():
+                valor = "auto"
+            var.set(valor)
         if self.var_active.get() not in self.providers:
             self.var_active.set(name)
 
@@ -1025,23 +1130,30 @@ class SettingsDialog(tk.Toplevel):
             self.status.set("preencha a URL base")
             return
         try:
-            models = self.ai.list_models(base)
+            models = self.ai.list_models(base, api_key=p.get("api_key"))
         except Exception as e:
-            self.status.set(f"erro: {e}")
+            msg = str(e)
+            if "403" in msg or "404" in msg:
+                msg += " - confira a URL base (OpenRouter: https://openrouter.ai/api/v1)"
+            self.status.set(f"erro: {msg}")
             return
         if not models:
             self.status.set("servidor respondeu, mas sem modelos listados")
             return
-        self.vars["model"].set(models[0])
-        p["model"] = models[0]
-        self.status.set(f"{len(models)} modelo(s) encontrado(s); usando: {os.path.basename(models[0])}")
+        escolhido = self.ai.escolher_modelo_auto(models) or models[0]
+        self.vars["model"].set(escolhido)
+        p["model"] = escolhido
+        self.status.set(f"{len(models)} modelo(s) encontrado(s); usando: {escolhido}")
 
     def test_provider(self):
         p = self._current()
         try:
-            models = self.ai.list_models(p.get("base_url", ""))
+            models = self.ai.list_models(p.get("base_url", ""), api_key=p.get("api_key"))
         except Exception as e:
-            self.status.set(f"erro: {e}")
+            msg = str(e)
+            if "403" in msg or "404" in msg:
+                msg += " - confira a URL base (OpenRouter: https://openrouter.ai/api/v1)"
+            self.status.set(f"erro: {msg}")
             return
         self.status.set(f"ok: servidor respondeu com {len(models)} modelo(s)")
 
@@ -1052,9 +1164,11 @@ class SettingsDialog(tk.Toplevel):
             self.status.set("escolha um provedor ativo valido")
             return
         p = self.providers[active]
-        if not p.get("base_url") or not p.get("model"):
-            self.status.set("provedor ativo precisa de URL base e modelo")
+        if not p.get("base_url"):
+            self.status.set("provedor ativo precisa de URL base")
             return
+        if not str(p.get("model") or "").strip():
+            p["model"] = "auto"
         if active != "local" and not p.get("api_key"):
             self.status.set(f"provedor ativo '{active}' precisa de API key/token")
             return
@@ -1313,8 +1427,8 @@ class TrechosWindow(tk.Toplevel):
         frm_g.pack(fill="x", padx=10, pady=(10, 0))
         self.var_modo = tk.StringVar(value="tempo")
         ttk.Label(frm_g, text="Modo").grid(row=0, column=0, sticky="w")
-        ttk.Combobox(frm_g, textvariable=self.var_modo, values=("tempo", "cenas"),
-                     state="readonly", width=8).grid(row=0, column=1, padx=(4, 10))
+        ttk.Combobox(frm_g, textvariable=self.var_modo, values=("tempo", "cenas", "capitulos"),
+                     state="readonly", width=9).grid(row=0, column=1, padx=(4, 10))
         self.var_dur = tk.StringVar(value="8")
         self.var_passo = tk.StringVar(value="8")
         self.var_ini = tk.StringVar(value="0")
@@ -1435,23 +1549,39 @@ class TrechosWindow(tk.Toplevel):
         if not files:
             messagebox.showwarning("ShortsEdit", "Selecione um ou mais videos na janela principal (secao 1).")
             return
-        try:
-            dur = float(str(self.var_dur.get()).replace(",", "."))
-            passo = float(str(self.var_passo.get()).replace(",", "."))
-            ini = float(str(self.var_ini.get()).replace(",", "."))
-        except ValueError:
-            messagebox.showerror("ShortsEdit", "Duracao/passo/inicio precisam ser numeros.")
-            return
-        if dur <= 0 or passo <= 0 or ini < 0:
-            messagebox.showerror("ShortsEdit", "Use duracao e passo > 0 e inicio >= 0.")
-            return
-        usar_cenas = self.var_modo.get() == "cenas"
+        modo = self.var_modo.get()
+        usar_cenas = modo == "cenas"
+        dur_cap = 0.0
+        if modo == "capitulos":
+            try:
+                dur_cap = float(str(self.var_dur.get()).replace(",", ".") or "0")
+            except ValueError:
+                messagebox.showerror("ShortsEdit", "Duracao precisa ser numero (0 = capitulo inteiro).")
+                return
+            if dur_cap < 0:
+                messagebox.showerror("ShortsEdit", "Use duracao >= 0 (0 = capitulo inteiro).")
+                return
+        else:
+            try:
+                dur = float(str(self.var_dur.get()).replace(",", "."))
+                passo = float(str(self.var_passo.get()).replace(",", "."))
+                ini = float(str(self.var_ini.get()).replace(",", "."))
+            except ValueError:
+                messagebox.showerror("ShortsEdit", "Duracao/passo/inicio precisam ser numeros.")
+                return
+            if dur <= 0 or passo <= 0 or ini < 0:
+                messagebox.showerror("ShortsEdit", "Use duracao e passo > 0 e inicio >= 0.")
+                return
 
         def work():
             for f in files:
-                folder, n = make_trechos_tempo(f, dur=dur, passo=passo, inicio=ini,
-                                               usar_cenas=usar_cenas)
-                print(f"{os.path.basename(f)}: {n} trecho(s) -> {folder}")
+                if modo == "capitulos":
+                    folder, n = make_trechos_capitulos(f, duracao_max=dur_cap)
+                    print(f"{os.path.basename(f)}: {n} capitulo(s) -> {folder}")
+                else:
+                    folder, n = make_trechos_tempo(f, dur=dur, passo=passo, inicio=ini,
+                                                   usar_cenas=usar_cenas)
+                    print(f"{os.path.basename(f)}: {n} trecho(s) -> {folder}")
 
         self.app.run_bg(work)
         self.status_var.set("Gerando trechos em lote...")
@@ -1740,17 +1870,23 @@ class AIPanel(ttk.Frame):
         cb.bind("<<ComboboxSelected>>", self.on_rede)
         ttk.Label(hdr, text="Rede").pack(side="right", padx=(4, 0))
         self.status_var = tk.StringVar(value="")
-        ttk.Label(self, textvariable=self.status_var, style="Sub.TLabel").pack(anchor="w", padx=12)
-        self.chat = tk.Text(self, state="disabled", wrap="word", bg=FIELD, fg=FG, insertbackground=FG,
-                            selectbackground=SEL, selectforeground=FG, highlightthickness=1,
-                            highlightbackground=BORDER, highlightcolor=ACCENT2, relief="flat",
-                            font=("Segoe UI", 10), padx=8, pady=6)
-        self.chat.tag_configure("user", foreground=ACCENT2, font=("Segoe UI", 10, "bold"))
-        self.chat.tag_configure("ia", foreground=FG)
-        self.chat.tag_configure("err", foreground="#ff7a7a")
+        ttk.Label(self, textvariable=self.status_var, style="Sub.TLabel",
+                  wraplength=820, justify="left").pack(anchor="w", padx=12)
+        self.chat = tk.Text(self, state="disabled", wrap="word", bg=FIELD, fg=CHAT_FG,
+                            insertbackground=FG, selectbackground=SEL, selectforeground=FG,
+                            highlightthickness=1, highlightbackground=BORDER,
+                            highlightcolor=ACCENT2, relief="flat",
+                            font=("Calibri", 11), padx=12, pady=10,
+                            spacing1=2, spacing2=3, spacing3=4)
+        self.chat.tag_configure("user", foreground=ACCENT2, font=("Calibri", 11, "bold"))
+        self.chat.tag_configure("ia", foreground=CHAT_FG, font=("Calibri", 11))
+        self.chat.tag_configure("err", foreground="#e08a8a", font=("Calibri", 11))
         self.chat.pack(fill="both", expand=True, padx=10, pady=6)
         bar = ttk.Frame(self, padding=10)
         bar.pack(fill="x")
+        self.var_artistico = tk.BooleanVar(value=True)
+        ttk.Checkbutton(bar, text="Modo artistico", variable=self.var_artistico).pack(
+            side="left", padx=(0, 6))
         self.entry = ttk.Entry(bar)
         self.entry.pack(side="left", fill="x", expand=True)
         self.entry.bind("<Return>", lambda e: self.send())
@@ -1778,9 +1914,29 @@ class AIPanel(ttk.Frame):
         try:
             mode, base, _, model = self.ai.active()
             self.messages = self.ai.new_messages()
-            n = len(self.messages[0]["content"])
-            self.status_var.set(f"modo={mode} | modelo={model} | {base} | contexto: {n} chars")
-            self.append("Contexto carregado. Pergunte algo sobre seus videos, letras ou ideias de mixagem.", "ia")
+            texto_ctx = self.messages[0]["content"]
+            n = len(texto_ctx)
+            total_tok = self.ai.contar_tokens(texto_ctx)
+            secoes = self.ai.contexto_por_secao(texto_ctx)
+            detalhe = " | ".join(f"{s['secao']}: {s['tokens']} tok ({s['chars']} ch)"
+                                 for s in secoes)
+            self.status_var.set(f"modo={mode} | modelo={model} | {base} | "
+                                f"contexto: {n} chars (~{total_tok} tokens)\n{detalhe}")
+            self.append(
+                "Contexto carregado. Pergunte algo sobre seus videos, letras, tags, trechos, "
+                "roteiros ou ideias de mixagem.\n"
+                "Exemplos do que da para pedir aqui no chat:\n"
+                "  - \"Gere trechos de 10s do video X\" ou \"Crie trechos por capitulos do video Y\" "
+                "(usa as ferramentas e cria em trechos/)\n"
+                "  - \"Liste meus videos\", \"Leia meta/tags.json\", \"Valide os arquivos e "
+                "sugira correcoes\" (o assistente le/grava o workspace; gravacao faz backup)\n"
+                "  - \"Monte um mix triste de 30s\" (gera plano executavel; ou use Pedir mix)\n"
+                "  - \"Roteiro .md de aventura com games e som agitado\" (texto por funcao narrativa)\n"
+                "  - \"Sugira videos para baixar com o tempo de corte\" quando faltar fonte\n"
+                "Botoes: Pedir mix (plano JSON), Roteiro .md, Roteiros salvos, Contextos (rede "
+                "social) e seletor Rede. Em Config. IA deixe Modelo=auto para escolher modelos "
+                "gratuitos primeiro. Com 'Modo artistico' marcado (padrao), em pedidos vagos a "
+                "IA escolhe sozinha a melhor fonte/faixa e executa, em vez de perguntar.", "ia")
         except Exception as e:
             self.messages = None
             self.status_var.set(f"erro: {e}")
@@ -1840,9 +1996,18 @@ class AIPanel(ttk.Frame):
             self.after(150, self._poll)
             return
 
+        artistico = bool(self.var_artistico.get())
+
         def work():
             try:
-                self.q.put(("ok", self.ai.chat(msgs)))
+                from . import tools
+                ws = getattr(self.app, "workspace", None)
+
+                def executor(nome, args):
+                    return tools.executar(nome, args, ws)
+
+                self.q.put(("ok", self.ai.chat_agente(msgs, executor=executor,
+                                                      modo_artistico=artistico)))
             except Exception as e:
                 self.q.put(("err", str(e)))
 
@@ -1948,6 +2113,11 @@ class AIPanel(ttk.Frame):
             self.messages.append({"role": "assistant", "content": data})
             self.messages = self.ai.trim_history(self.messages)
             self.append("ia: " + data, "ia")
+            if self.app is not None:
+                try:
+                    self.app.refresh_files()
+                except Exception:
+                    pass
         elif kind == "plan":
             desc = self.ai.describe_plan(data)
             self.append("ia (plano do mix):\n" + desc, "ia")

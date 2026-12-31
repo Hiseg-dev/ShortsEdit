@@ -505,10 +505,10 @@ def render(src, out, start=0.0, duration=10.0, **kw):
     render_clips([(src, start, duration)], out, **kw)
 
 
-PLAN_KEYS = ("speed", "split", "color", "zoom", "frame", "text_style", "text_anim",
+PLAN_KEYS = ("speed", "split", "cards", "color", "zoom", "frame", "text_style", "text_anim",
              "text_pos", "text_orient", "text_font", "text_color",
              "texture", "audio_style", "thumb", "avatar")
-PLAN_NULLABLE = ("color", "zoom", "frame", "texture", "audio_style", "thumb", "avatar")
+PLAN_NULLABLE = ("cards", "color", "zoom", "frame", "texture", "audio_style", "thumb", "avatar")
 
 
 def _unaccent(s):
@@ -591,7 +591,7 @@ def _norm_plan_value(key, v):
             return 1.0
         v = float(v)
         return 1.0 if v <= 0 else v
-    if key == "split":
+    if key in ("split", "cards"):
         if isinstance(v, str):
             return v.strip().lower() in ("true", "s", "sim", "1", "yes")
         return bool(v)
@@ -908,14 +908,65 @@ def render_plan(plan, out=None, out_dir=os.path.join("out", "menu")):
             render_clips([(src, start, length)], part, text=text, **rec)
             parts.append((part, 0.0, probe_duration(part)))
         if out is None:
-            title = "".join(ch if ch.isalnum() else "_" for ch in str(plan.get("titulo") or "roteiro"))[:30].strip("_") or "roteiro"
-            out = os.path.join(out_dir, f"{title}_{time.strftime('%Y%m%d_%H%M%S')}.mp4")
+            from .naming import proximo_nome
+            raiz = "out" if os.path.abspath(out_dir).lower().startswith(os.path.abspath("out").lower()) else out_dir
+            out = proximo_nome("OUT", plan.get("titulo") or "roteiro", out_dir, ".mp4", raiz=raiz)
         os.makedirs(os.path.dirname(out) or ".", exist_ok=True)
         render_clips(parts, out, fade=fade)
     return out
 
 
-def render_clips(clips, out, speed=1.0, split=False, color=None, text=None, avatar=None,
+def _cards_filters(j, total_j, speed):
+    """Branches FFmpeg da abertura 'cartas': 3 tiras verticais do quadro wide,
+    distribuidas da esquerda para a direita com flip horizontal em sequencia."""
+    base_t = 2.7
+    t_abertura = min(base_t, max(0.5, total_j - 0.3))
+    if total_j <= 0.6:
+        t_abertura = total_j * 0.5
+    t_abertura = max(0.1, min(t_abertura, total_j))
+    q = t_abertura / base_t
+    cw, ch, y = 520, 924, 498
+    linhas = [
+        f"[card{j}]setpts=(PTS-STARTPTS)/{speed},"
+        f"scale=1920:1080:force_original_aspect_ratio=increase,crop=1920:1080,"
+        f"split=3[c0{j}][c1{j}][c2{j}]"
+    ]
+    starts_flip = (1.35, 1.65, 1.95)
+    fd = 0.40 * q
+    for k in range(3):
+        fs = starts_flip[k] * q
+        w_expr = (f"if(between(t,{fs:.3f},{fs + fd:.3f}),"
+                  f"max(2,{cw}*abs(cos(PI*(t-{fs:.3f})/{fd:.3f}))),{cw})")
+        linhas.append(
+            f"[c{k}{j}]crop=640:1080:{k * 640}:0,"
+            f"scale={cw}:{ch}:force_original_aspect_ratio=increase,crop={cw}:{ch},"
+            f"scale=w='{w_expr}':h={ch}:eval=frame[cardk{k}{j}]"
+        )
+    linhas.append(
+        f"[bg{j}]setpts=(PTS-STARTPTS)/{speed},"
+        f"scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,"
+        f"eq=brightness=-0.6:saturation=0.35,boxblur=25:2,format=rgba[cardbg{j}]"
+    )
+    starts_deal = (0.0, 0.25, 0.50)
+    cxs = (280, 540, 800)
+    prev = f"cardbg{j}"
+    for k in range(3):
+        t0 = starts_deal[k] * q
+        d = 0.35 * q
+        cx = cxs[k]
+        xexpr = (f"'{cx}-overlay_w/2-{cx + 260}*"
+                 f"pow(1-clip((t-{t0:.3f})/{d:.3f},0,1),2)'")
+        out = f"cardov{k}{j}"
+        linhas.append(f"[{prev}][cardk{k}{j}]overlay=x={xexpr}:y={y}:format=auto[{out}]")
+        prev = out
+    linhas.append(
+        f"[{prev}]trim=start=0:end={t_abertura:.3f},setpts=PTS-STARTPTS,"
+        f"fps=30,format=yuv420p[cardsT{j}]"
+    )
+    return linhas, t_abertura
+
+
+def render_clips(clips, out, speed=1.0, split=False, cards=False, color=None, text=None, avatar=None,
                  zoom=None, frame=None, text_style="padrao", texture=None, thumb=None,
                  texts=None, text_anim="fade", text_pos="base", text_orient="horizontal",
                  text_font="arial", text_color="branco",
@@ -1019,14 +1070,20 @@ def render_clips(clips, out, speed=1.0, split=False, color=None, text=None, avat
             inputs += ["-loop", "1", "-framerate", "30", "-t", f"{total:.3f}", "-i", thp]
             thumb_idx, idx = idx, idx + 1
 
+        use_cards = bool(cards) and not use_cycle
+        vouts = []
         for j in range(n):
+            src_v = f"[{j}:v]"
+            if use_cards:
+                fc.append(f"[{j}:v]split=3[src{j}][card{j}][bg{j}]")
+                src_v = f"[src{j}]"
             if split:
-                fc.append(f"[{j}:v]split=2[s{j}a][s{j}b]")
+                fc.append(f"{src_v}split=2[s{j}a][s{j}b]")
                 fc.append(f"[s{j}a]scale=1080:960:force_original_aspect_ratio=increase,crop=1080:960[c{j}a]")
                 fc.append(f"[s{j}b]scale=1080:960:force_original_aspect_ratio=increase,crop=1080:960[c{j}b]")
                 fc.append(f"[c{j}a][c{j}b]vstack[base{j}]")
             else:
-                fc.append(f"[{j}:v]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920[base{j}]")
+                fc.append(f"{src_v}scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920[base{j}]")
             parts = [f"setpts=(PTS-STARTPTS)/{speed}"]
             if color and not use_cycle:
                 parts.append(PRESETS[color])
@@ -1043,16 +1100,24 @@ def render_clips(clips, out, speed=1.0, split=False, color=None, text=None, avat
                 parts.append("noise=alls=10:allf=t")
             parts += ["fps=30", "format=yuv420p"]
             fc.append(f"[base{j}]" + ",".join(parts) + f"[v{j}]")
+            if use_cards:
+                cards_lines, t_ab = _cards_filters(j, totals[j], speed)
+                fc.extend(cards_lines)
+                fc.append(f"[v{j}]trim=start={t_ab:.3f},setpts=PTS-STARTPTS[tail{j}]")
+                fc.append(f"[cardsT{j}][tail{j}]concat=n=2:v=1:a=0[vcards{j}]")
+                vouts.append(f"vcards{j}")
+            else:
+                vouts.append(f"v{j}")
             afilt = f"atempo={speed}"
             if audio_style:
                 afilt += "," + AUDIO_STYLES[audio_style]
             fc.append(f"[{j}:a]{afilt},asetpts=PTS-STARTPTS[a{j}]")
 
-        cur, acur = "v0", "a0"
+        cur, acur = vouts[0], "a0"
         if n > 1:
             offset = totals[0] - fade
             for j in range(1, n):
-                fc.append(f"[{cur}][v{j}]xfade=transition=fade:duration={fade:.3f}:offset={offset:.3f}[x{j}]")
+                fc.append(f"[{cur}][{vouts[j]}]xfade=transition=fade:duration={fade:.3f}:offset={offset:.3f}[x{j}]")
                 cur = f"x{j}"
                 offset += totals[j] - fade
                 fc.append(f"[{acur}][a{j}]acrossfade=d={fade:.3f}[ax{j}]")
@@ -1093,17 +1158,11 @@ def render_clips(clips, out, speed=1.0, split=False, color=None, text=None, avat
                 )
                 cur = f"cx{i}"
 
-        if fade > 0 and n == 1:
-            fin = min(fade, total / 2)
-            fc.append(
-                f"[{cur}]fade=t=in:st=0:d={fin:.3f},"
-                f"fade=t=out:st={total - fin:.3f}:d={fin:.3f}[fv]"
-            )
+        fin_entrada = min(fade, total / 2) if fade > 0 and n == 1 else 0.0
+        if fin_entrada > 0:
+            fc.append(f"[{cur}]fade=t=in:st=0:d={fin_entrada:.3f}[fv]")
             cur = "fv"
-            fc.append(
-                f"[{acur}]afade=t=in:st=0:d={fin:.3f},"
-                f"afade=t=out:st={total - fin:.3f}:d={fin:.3f}[fa]"
-            )
+            fc.append(f"[{acur}]afade=t=in:st=0:d={fin_entrada:.3f}[fa]")
             acur = "fa"
 
         if tex_idx is not None:
@@ -1151,6 +1210,14 @@ def render_clips(clips, out, speed=1.0, split=False, color=None, text=None, avat
             fc.append(f"[{avatar_idx}:v]format=rgba[av]")
             fc.append(f"[{cur}][av]overlay={x}:{y}[va]")
             cur = "va"
+
+        if fade > 0:
+            # fade out final no video inteiro (inclui overlays: texto/avatar/thumb) e no audio
+            fin = min(float(fade), total / 2)
+            fc.append(f"[{cur}]fade=t=out:st={total - fin:.3f}:d={fin:.3f}[fout]")
+            cur = "fout"
+            fc.append(f"[{acur}]afade=t=out:st={total - fin:.3f}:d={fin:.3f}[faout]")
+            acur = "faout"
 
         os.makedirs(os.path.dirname(out) or ".", exist_ok=True)
         cmd = [

@@ -23,6 +23,7 @@ DEFAULT_PROVIDERS = {
     "deepseek": {"base_url": "https://api.deepseek.com/v1", "api_key": "", "model": "deepseek-chat"},
     "gemini": {"base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
                "api_key": "", "model": "gemini-2.0-flash"},
+    "openrouter": {"base_url": "https://openrouter.ai/api/v1", "api_key": "", "model": "auto"},
 }
 DEFAULT_CONFIG = {"mode": "local", "providers": copy.deepcopy(DEFAULT_PROVIDERS)}
 
@@ -34,6 +35,8 @@ musicas tematicas para baixar (titulo + artista), ideias de mixagem combinando o
 (filtros de cor: %s; zoom: in/pan; moldura: borda; texturas: grao/luz; estilo do texto: %s;
 fontes: %s; cores do texto: %s; posicao do texto: %s; orientacao: %s; animacao: %s;
 estilos de audio: %s; ciclo de efeitos 10/15/20s; split; avatar; thumb).
+Quando faltar uma fonte, sugira o que baixar (titulo/busca concreta) junto com o trecho a usar
+(inicio-fim em mm:ss ou segundos), se achar necessario.
 Responda em portugues do Brasil, curto e pratico, com sugestoes acionaveis (ex.: inicio-fim em segundos).""" % (
     ", ".join(PRESETS), ", ".join(TEXT_STYLES), ", ".join(TEXT_FONTS), ", ".join(TEXT_COLORS),
     ", ".join(TEXT_POSITIONS), ", ".join(TEXT_ORIENTATIONS), ", ".join(TEXT_ANIMS),
@@ -83,7 +86,7 @@ def active(cfg=None):
     if p is None:
         nomes = ", ".join(cfg.get("providers") or {}) or "nenhum"
         raise RuntimeError(f"provedor '{mode}' nao existe em ai_config.json (disponiveis: {nomes})")
-    return mode, p.get("base_url", ""), p.get("api_key") or "no-key", p.get("model", "")
+    return mode, p.get("base_url", ""), p.get("api_key") or "no-key", (p.get("model") or "auto")
 
 
 def _duration(path):
@@ -97,10 +100,25 @@ def _duration(path):
         return 0.0
 
 
+def _video_id(path):
+    try:
+        from . import links
+        return links.id_do_arquivo(path)
+    except Exception:
+        return os.path.splitext(os.path.basename(path))[0].split("_")[0]
+
+
+def _meta_path_video(path):
+    try:
+        from . import links
+        return links.meta_do_video(path)
+    except Exception:
+        return None
+
+
 def _yt_title(path):
-    vid = os.path.splitext(os.path.basename(path))[0].split("_")[0]
-    j = os.path.join("meta", "youtube", vid + ".json")
-    if os.path.isfile(j):
+    j = _meta_path_video(path)
+    if j and os.path.isfile(j):
         try:
             with open(j, encoding="utf-8") as fp:
                 return json.load(fp).get("title")
@@ -110,9 +128,8 @@ def _yt_title(path):
 
 
 def _yt_desc(path, limite=140):
-    vid = os.path.splitext(os.path.basename(path))[0].split("_")[0]
-    j = os.path.join("meta", "youtube", vid + ".json")
-    if os.path.isfile(j):
+    j = _meta_path_video(path)
+    if j and os.path.isfile(j):
         try:
             with open(j, encoding="utf-8") as fp:
                 d = " ".join(str(json.load(fp).get("description") or "").split())
@@ -196,11 +213,39 @@ def build_context(max_lyric_chars=2500):
     return "\n\n".join(parts)
 
 
-def list_models(base_url, timeout=6):
+def contar_tokens(texto):
+    """Estimativa de tokens (~4 chars/token), suficiente para acompanhar o contexto."""
+    return (len(str(texto or "")) + 3) // 4
+
+
+def contexto_por_secao(texto_sistema):
+    """Quebra o texto do sistema pelas secoes '## ...' e estima chars/tokens de cada uma."""
+    texto = str(texto_sistema or "")
+    marcas = list(re.finditer(r"(?m)^## ([^\n]+)", texto))
+    out = []
+    if marcas:
+        base = texto[:marcas[0].start()]
+    else:
+        base = texto
+    out.append({"secao": "instrucoes", "chars": len(base), "tokens": contar_tokens(base)})
+    for i, m in enumerate(marcas):
+        ini = m.start()
+        fim = marcas[i + 1].start() if i + 1 < len(marcas) else len(texto)
+        bloco = texto[ini:fim]
+        out.append({"secao": m.group(1).strip(), "chars": len(bloco),
+                    "tokens": contar_tokens(bloco)})
+    return out
+
+
+def list_models(base_url, api_key=None, timeout=6):
     """Lista modelos de um servidor compativel com OpenAI (/models)."""
     url = base_url.rstrip("/") + "/models"
+    headers = {}
+    if api_key and api_key != "no-key":
+        headers["Authorization"] = f"Bearer {api_key}"
+    req = urllib.request.Request(url, headers=headers)
     try:
-        with urllib.request.urlopen(url, timeout=timeout) as r:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
             data = json.loads(r.read().decode("utf-8"))
     except Exception as e:
         raise RuntimeError(f"nao consegui consultar {url}: {e}")
@@ -212,33 +257,264 @@ def list_models(base_url, timeout=6):
     return out
 
 
+def ordenar_modelos_auto(models):
+    """Lista ordenada para auto: primeiro os ':free', depois familias conhecidas."""
+    ruins = ("embed", "whisper", "tts", "dall-e", "moderation", "transcribe", "image",
+             "audio", "realtime", "speech")
+    uteis = [m for m in (models or []) if not any(r in str(m).lower() for r in ruins)]
+    if not uteis:
+        return []
+    gratis = [m for m in uteis if ":free" in str(m).lower()]
+    pool = gratis or uteis
+    prefs = ("deepseek", "gemini", "llama", "qwen", "mistral", "gpt-oss", "gemma", "glm",
+             "gpt-4o-mini", "gpt-4o")
+
+    def rank(m):
+        ml = str(m).lower()
+        for i, pref in enumerate(prefs):
+            if pref in ml:
+                return i
+        return len(prefs)
+
+    return sorted(pool, key=lambda m: (rank(m), str(m).lower()))
+
+
+def escolher_modelo_auto(models):
+    ordenados = ordenar_modelos_auto(models)
+    return ordenados[0] if ordenados else None
+
+
+_AUTO_MODEL_CACHE = {}
+_AUTO_CANDIDATOS_CACHE = {}
+
+
+def _candidatos_auto(base_url, api_key):
+    chave = (base_url, api_key)
+    if chave not in _AUTO_CANDIDATOS_CACHE:
+        try:
+            modelos = list_models(base_url, api_key=api_key)
+        except Exception as e:
+            raise RuntimeError(f"modelo automatico: nao consegui listar modelos em {base_url}: {e}")
+        cands = ordenar_modelos_auto(modelos)
+        if not cands:
+            raise RuntimeError(f"modelo automatico: nenhum modelo encontrado em {base_url}")
+        _AUTO_CANDIDATOS_CACHE[chave] = cands
+    return list(_AUTO_CANDIDATOS_CACHE[chave])
+
+
+def resolver_modelo(base_url, api_key, model):
+    """Se model for vazio/'auto', detecta um modelo via /models e guarda em cache."""
+    if model and str(model).strip().lower() not in ("auto", "automatico"):
+        return model
+    chave = (base_url, api_key)
+    if chave in _AUTO_MODEL_CACHE:
+        return _AUTO_MODEL_CACHE[chave]
+    cands = _candidatos_auto(base_url, api_key)
+    _AUTO_MODEL_CACHE[chave] = cands[0]
+    return cands[0]
+
+
 def chat(messages, cfg=None, timeout=180):
     cfg = cfg or load_config()
     mode, base, key, model = active(cfg)
     if mode != "local" and not (cfg.get("providers", {}).get(mode) or {}).get("api_key"):
         raise RuntimeError(f"API token nao configurado para o provedor '{mode}': preencha em "
                            f"ai_config.json (Config. IA) ou defina SHORTSEDIT_API_KEY")
-    if not base or not model:
-        raise RuntimeError("base_url/modelo nao configurados em ai_config.json")
+    if not base:
+        raise RuntimeError("base_url nao configurada em ai_config.json")
+    auto = not model or str(model).strip().lower() in ("auto", "automatico")
+    if auto:
+        candidatos = _candidatos_auto(base, key)
+        chave_cache = (base, key)
+        atual = _AUTO_MODEL_CACHE.get(chave_cache)
+        if atual and atual in candidatos:
+            candidatos.remove(atual)
+            candidatos.insert(0, atual)
+        candidatos = candidatos[:5]
+    else:
+        candidatos = [model]
     url = base.rstrip("/") + "/chat/completions"
-    body = json.dumps({"model": model, "messages": messages, "temperature": 0.8}).encode("utf-8")
-    req = urllib.request.Request(url, data=body, headers={
-        "Content-Type": "application/json",
-        "Authorization": f"Bearer {key}",
-    })
     try:
+        max_tokens = int(os.environ.get("SHORTSEDIT_AI_MAX_TOKENS") or cfg.get("max_tokens") or 4096)
+    except Exception:
+        max_tokens = 4096
+
+    def _post(limite, modelo):
+        body = json.dumps({"model": modelo, "messages": messages,
+                           "temperature": 0.8, "max_tokens": limite}).encode("utf-8")
+        req = urllib.request.Request(url, data=body, headers={
+            "Content-Type": "application/json",
+            "Authorization": f"Bearer {key}",
+        })
         with urllib.request.urlopen(req, timeout=timeout) as r:
-            data = json.loads(r.read().decode("utf-8"))
-    except urllib.error.HTTPError as e:
-        detail = e.read().decode("utf-8", "replace")[:300]
-        raise RuntimeError(f"erro HTTP {e.code}: {detail}")
+            return json.loads(r.read().decode("utf-8"))
+
+    def _erro_http(e, detail):
+        extra = ""
+        if e.code == 402:
+            extra = (" - sem creditos suficientes no provedor (OpenRouter: adicione em "
+                     "https://openrouter.ai/settings/credits ou use um modelo mais barato/local)")
+        elif e.code == 429:
+            extra = (" - limite de requisicoes do modelo (429); aguarde, tente outro modelo "
+                     "ou use sua propria provider key/creditos")
+        elif e.code >= 500:
+            extra = (" - provedor do modelo indisponivel/sobrecarregado agora; tente outro modelo "
+                     "ou aguarde")
+        return RuntimeError(f"erro HTTP {e.code}: {detail}{extra}")
+
+    data = None
+    try:
+        for idx, modelo in enumerate(candidatos):
+            try:
+                data = _post(max_tokens, modelo)
+            except urllib.error.HTTPError as e:
+                detail = e.read().decode("utf-8", "replace")[:500]
+                if e.code == 402:
+                    m = re.search(r"can only afford (\d+)", detail)
+                    if m and 0 < int(m.group(1)) < max_tokens:
+                        try:
+                            data = _post(int(m.group(1)), modelo)
+                        except urllib.error.HTTPError as e2:
+                            d2 = e2.read().decode("utf-8", "replace")[:500]
+                            raise _erro_http(e2, d2)
+                    else:
+                        raise _erro_http(e, detail)
+                elif (e.code == 429 or e.code >= 500) and auto:
+                    if idx < len(candidatos) - 1:
+                        continue
+                    raise RuntimeError(
+                        f"todos os modelos de auto falharam/estao limitados agora "
+                        f"(HTTP {e.code}): {detail} - aguarde um pouco, escolha outro modelo "
+                        "ou adicione creditos/provider key")
+                else:
+                    raise _erro_http(e, detail)
+            if data is not None:
+                if auto:
+                    _AUTO_MODEL_CACHE[(base, key)] = modelo
+                    lst = _AUTO_CANDIDATOS_CACHE.get((base, key))
+                    if lst and modelo in lst:
+                        lst.remove(modelo)
+                        lst.insert(0, modelo)
+                break
+    except RuntimeError:
+        raise
     except Exception as e:
         dica = " (confira a porta do llama_server em ai_config.json)" if mode == "local" else ""
         raise RuntimeError(f"falha ao chamar {base}: {e}{dica}")
     try:
-        return data["choices"][0]["message"]["content"]
+        msg = data["choices"][0]["message"]
     except Exception:
         raise RuntimeError(f"resposta inesperada do servidor: {str(data)[:300]}")
+    conteudo = msg.get("content")
+    if isinstance(conteudo, list):
+        conteudo = "".join(p.get("text", "") for p in conteudo if isinstance(p, dict))
+    if conteudo is None:
+        conteudo = msg.get("reasoning_content") or msg.get("reasoning") or ""
+    return str(conteudo)
+
+
+def _extrair_ferramenta(texto):
+    texto = str(texto or "")
+    candidatos = []
+    for m in re.finditer(r"```(?:json)?\s*(\{.*?\})\s*```", texto, re.S):
+        candidatos.append(m.group(1))
+    if not candidatos:
+        dec = json.JSONDecoder()
+        for i, ch in enumerate(texto):
+            if ch != "{":
+                continue
+            try:
+                obj, _end = dec.raw_decode(texto[i:])
+            except Exception:
+                continue
+            candidatos.append(obj)
+    for cand in candidatos:
+        try:
+            obj = cand if isinstance(cand, dict) else json.loads(cand)
+        except Exception:
+            continue
+        if not isinstance(obj, dict):
+            continue
+        nome = obj.get("ferramenta") or obj.get("tool") or obj.get("name")
+        if nome:
+            args = obj.get("args") or obj.get("argumentos") or obj.get("arguments") or {}
+            if isinstance(args, str):
+                try:
+                    args = json.loads(args)
+                except Exception:
+                    args = {}
+            return str(nome), args if isinstance(args, dict) else {}
+    return None
+
+
+MODO_ARTISTICO = """
+MODO ARTISTICO (ativo): voce e criativo, proativo e autonomo. Em pedidos genericos/vagos
+(ex.: "crie um trecho de rap bem apelativo", "faz um video triste", "deixa mais agitado"),
+NAO faca perguntas: escolha voce mesmo a melhor fonte local (use as listas do contexto,
+listar_videos ou workspace_buscar), decida o trecho/intervalo/efeito mais adequado e EXECUTE
+a ferramenta (ex.: gerar_trechos_lote) ou entregue uma proposta concreta com inicio-fim.
+Use sua criatividade para surpreender com escolhas artisticas coerentes com o pedido.
+So pergunte se nao houver nenhum recurso/pista local; nesse caso sugira baixar com busca
+concreta + tempo de corte. Em pedidos de trecho, prefira agir a pedir detalhes.
+"""
+
+
+def chat_agente(messages, cfg=None, timeout=180, executor=None, max_passos=5,
+                modo_artistico=True):
+    """Chat com ferramentas (workspace + gerar trechos): a IA pode chamar ferramentas
+    em blocos JSON com {"ferramenta": ..., "args": ...} e recebe o resultado de volta."""
+    from . import tools
+    cfg = cfg or load_config()
+    if executor is None:
+        from .workspace import Workspace
+        ws = Workspace(".")
+        ws.carregar()
+        executor = lambda nome, args: tools.executar(nome, args, ws)
+    msgs = [dict(m) for m in messages]
+    extra = "\n\n" + tools.DEFINICOES + (MODO_ARTISTICO if modo_artistico else "")
+    if msgs and msgs[0].get("role") == "system":
+        msgs[0]["content"] = str(msgs[0].get("content") or "") + extra
+    else:
+        msgs.insert(0, {"role": "system", "content": "Voce e o assistente do ShortsEdit." + extra})
+    ultimo_user = next((str(m.get("content") or "") for m in reversed(messages)
+                        if m.get("role") == "user"), "")
+    pediu_trecho = bool(re.search(
+        r"\b(cri[ae]r?|ger[ae]r?|faz(er)?|separ(ar|a)|cort(ar|a)|extrai(r)?|tir(ar|a)|mont(ar|a))\b"
+        r".*\btrechos?\b", ultimo_user, re.I))
+    lembrou = False
+    for _ in range(max_passos):
+        resp = chat(msgs, cfg, timeout=timeout)
+        chamada = _extrair_ferramenta(resp)
+        if not chamada:
+            if pediu_trecho and not lembrou:
+                lembrou = True
+                msgs.append({"role": "assistant", "content": resp})
+                if modo_artistico:
+                    aviso = ("MODO ARTISTICO: nao pergunte; escolha o video/faixa mais adequada "
+                             "da sua lista (ou use listar_videos) e chame agora "
+                             "gerar_trechos_lote respondendo apenas com o bloco JSON "
+                             "{\"ferramenta\": \"gerar_trechos_lote\", \"args\": {...}} "
+                             "(inclua renderizar=true se o usuario pediu um corte/video pronto).")
+                else:
+                    aviso = ("Para executar o pedido, chame agora a ferramenta gerar_trechos_lote "
+                             "respondendo apenas com o bloco JSON {\"ferramenta\": "
+                             "\"gerar_trechos_lote\", \"args\": {...}}; se faltar dado essencial, "
+                             "pergunte antes.")
+                msgs.append({"role": "user", "content": aviso})
+                continue
+            return resp
+        nome, args = chamada
+        try:
+            resultado = executor(nome, args)
+        except Exception as e:
+            resultado = f"ERRO ao executar {nome}: {e}"
+        if not isinstance(resultado, str):
+            resultado = json.dumps(resultado, ensure_ascii=False)
+        if len(resultado) > 6000:
+            resultado = resultado[:6000] + "\n... (truncado)"
+        msgs.append({"role": "assistant", "content": resp})
+        msgs.append({"role": "user", "content": f"Resultado de {nome}:\n{resultado}"})
+    return chat(msgs, cfg, timeout=timeout)
 
 
 # urllib e importado depois para permitir monkeypatch em testes
@@ -279,6 +555,9 @@ Regras:
   trechos/letras da lista de fontes), respeitando o ritmo do tema.
 - Use de 2 a 6 clipes em pedidos normais (ate 12 se houver duracao total pedida);
   "efeitos" do clipe sobrescreve "base".
+- Se faltar fonte para alguma ideia, inclua opcionalmente em "sugestoes_download":
+  [{"busca": "titulo/termo para baixar", "inicio": "mm:ss", "fim": "mm:ss", "para": "funcao"}]
+  (sem inventar arquivos locais; os clipes continuam usando fontes existentes).
 - Valores validos: color (auto, vivido, filme, mono, quente, frio, alegre_sol, alegre_festa,
   triste_frio, triste_melancolico, romantico_rosa, romantico_sonho, agitado_neon, agitado_pista
   ou null), zoom (in, pan ou null),
@@ -289,7 +568,9 @@ Regras:
   topo_esq, topo_dir, base_esq, base_dir, esq, dir ou auto), text_orient (horizontal, vertical,
   diagonal ou auto), texture (grao, luz ou null),
   audio_style (reggaeton, reggae, pop, dance, disco, mpb ou null),
-  speed (0.5 a 2.0), split (true/false). Use null para nao aplicar.
+  speed (0.5 a 2.0), split (true/false), cards (true/false; abertura que fatia o quadro
+  wide em 3 tiras e distribui como cartas da esquerda para a direita com flip). Use null para
+  nao aplicar.
 - Escolha text_pos/text_orient/text_anim/text_style/text_font/text_color conforme o contexto do
   video e das tags de ambientacao (ou use "auto"):
   - Use "color": "auto" e NAO escolha um filtro fixo: ele ambienta a cor pelo tema
@@ -361,6 +642,7 @@ def sources_listing(limit=80):
 
 
 def _extract_json(text):
+    text = str(text or "")
     cand = None
     m = re.search(r"```(?:json)?\s*(\{.*\})\s*```", text, re.S)
     if m:
@@ -467,7 +749,9 @@ def gerar_roteiro_md(pedido, cfg=None, history=None, rede=None):
         "segundos e a funcao de cada trecho (use as tags e descricoes das fontes: #abertura, "
         "#comedia, #transicao, #acao, #emocional, #encerramento).\n"
         "- Quando faltar fonte para uma ideia, sugira o que baixar com termos de busca concretos "
-        "(ex.: nome da trilha/game + 'gameplay' ou 'official').\n"
+        "(ex.: nome da trilha/game + 'gameplay' ou 'official') e o trecho a usar com tempo de corte "
+        "inicio-fim (ex.: 'Baixar: Overworld - Super Mario Bros. 2 (official) | corte 0:00-0:12 | "
+        "abertura').\n"
         "- Seja pratico e curto; use titulos Markdown (##) por secao.\n\n"
         "Fontes disponiveis:\n" + sources_listing() +
         "\n\nLetras disponiveis:\n" + _plan_context_summary())
@@ -478,7 +762,9 @@ def gerar_roteiro_md(pedido, cfg=None, history=None, rede=None):
     if history:
         msgs += [m for m in history[-4:] if m.get("role") in ("user", "assistant")]
     msgs.append({"role": "user", "content": pedido})
-    texto = chat(msgs, cfg, timeout=360)
+    texto = str(chat(msgs, cfg, timeout=360) or "").strip()
+    if not texto:
+        raise RuntimeError("a IA nao retornou texto para o roteiro .md")
     titulo = "roteiro"
     for ln in texto.splitlines():
         if ln.strip().startswith("#"):
@@ -496,6 +782,16 @@ def describe_plan(plan):
         lines += [f"  - {p}" for p in conflitos]
     if plan.get("ambientacao"):
         lines.append("Ambientacao: " + " ".join(plan.get("ambientacao")))
+    sugestoes = plan.get("sugestoes_download") or []
+    if sugestoes:
+        lines.append("Sugestoes para baixar (se necessario):")
+        for s in sugestoes:
+            if isinstance(s, dict):
+                extra = f" | {s.get('para')}" if s.get("para") else ""
+                lines.append(f"  - {s.get('busca') or s.get('titulo') or '?'} | "
+                             f"corte {s.get('inicio', '?')}-{s.get('fim', '?')}{extra}")
+            else:
+                lines.append(f"  - {s}")
     base = plan.get("base") or {}
     if base:
         lines.append("Base: " + ", ".join(f"{k}={v}" for k, v in base.items() if v not in (None, False, "", "padrao", "fade")))
@@ -517,7 +813,12 @@ def pedido_de_roteiro(texto):
         r"\b(crie|criar|cria|faca|fazer|monte|montar|monta|gere|gerar|gera|executa|executar|"
         r"preparar|prepara|quero|preciso|faz|bora)\b", t)
     alvo = re.search(r"\b(roteiro|mix|mixagem|plano|video|short|status|sequencia)\b", t)
-    return bool(acao and alvo)
+    if not (acao and alvo):
+        return False
+    # pedido de gerar trechos (via chat/ferramentas) nao e roteiro JSON de mix
+    if re.search(r"\btrechos?\b", t) and not re.search(r"\b(roteiro|mix|mixagem|plano)\b", t):
+        return False
+    return True
 
 
 def new_messages():
@@ -612,7 +913,7 @@ def main():
             continue
         messages.append({"role": "user", "content": text})
         try:
-            ans = chat(messages, cfg)
+            ans = chat_agente(messages, cfg)
         except Exception as e:
             print(f"erro: {e}")
             messages.pop()

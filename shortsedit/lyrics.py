@@ -52,13 +52,24 @@ def youtube_id(url):
     return m.group(1) if m else None
 
 
+def _id_do_arquivo(video_path):
+    try:
+        from . import links
+        return links.id_do_arquivo(video_path)
+    except Exception:
+        return os.path.splitext(os.path.basename(video_path))[0].split("_")[0]
+
+
 def _titulo_do_arquivo(video_path):
     """Titulos conhecidos do video local: metadados do YouTube e nome do arquivo."""
     stem = os.path.splitext(os.path.basename(video_path))[0]
-    vid = stem.split("_")[0]
     out = []
-    meta_path = os.path.join("meta", "youtube", vid + ".json")
-    if os.path.isfile(meta_path):
+    try:
+        from . import links
+        meta_path = links.meta_do_video(video_path)
+    except Exception:
+        meta_path = None
+    if meta_path and os.path.isfile(meta_path):
         try:
             with open(meta_path, encoding="utf-8") as fp:
                 t = json.load(fp).get("title")
@@ -73,8 +84,7 @@ def _titulo_do_arquivo(video_path):
 
 def conferir_titulo(video_path, link_titulo, link_id=None):
     """Confere se o titulo do link bate com o video local. Retorna (True/False/None, motivo)."""
-    stem = os.path.splitext(os.path.basename(video_path))[0]
-    vid_arquivo = stem.split("_")[0]
+    vid_arquivo = _id_do_arquivo(video_path)
     if link_id and vid_arquivo == link_id:
         return True, "mesmo id do YouTube"
     candidatos = _titulo_do_arquivo(video_path)

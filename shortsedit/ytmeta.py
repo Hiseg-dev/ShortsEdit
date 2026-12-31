@@ -1,7 +1,9 @@
 import json
 import os
+import shutil
 import sys
 import urllib.request
+from urllib.parse import parse_qs, urlsplit
 
 try:
     import yt_dlp
@@ -26,6 +28,36 @@ class QuietLogger:
 
     def error(self, msg):
         pass
+
+
+def clean_url(url):
+    """Remove parametros de playlist/radio do YouTube (list, start_radio, index...)."""
+    url = str(url or "").strip().strip('"')
+    try:
+        p = urlsplit(url)
+    except Exception:
+        return url
+    host = (p.netloc or "").lower()
+    if "youtube.com" in host or host == "youtu.be":
+        q = parse_qs(p.query)
+        vid = (q.get("v") or [None])[0]
+        partes = [x for x in (p.path or "").split("/") if x]
+        if not vid and host == "youtu.be" and partes:
+            vid = partes[0]
+        if not vid and len(partes) >= 2 and partes[0] in ("shorts", "live", "embed"):
+            vid = partes[1]
+        if vid:
+            return f"https://www.youtube.com/watch?v={vid}"
+    return url
+
+
+def js_runtime_opts():
+    """Habilita Node/Deno/Bun/QuickJS disponiveis para o solver JS do yt-dlp (yt-dlp-ejs)."""
+    runtimes = {}
+    for nome in ("node", "deno", "bun", "quickjs"):
+        if shutil.which(nome):
+            runtimes[nome] = {}
+    return {"js_runtimes": runtimes} if runtimes else {}
 
 
 def _yt_config():
@@ -87,14 +119,22 @@ def with_cookies(fn, opts_base):
                 bot_err = e
             if not any(t in msg for t in _RETRY_HINTS):
                 raise
-    raise bot_err or last
+    if bot_err is not None:
+        raise RuntimeError(
+            "YouTube pediu login ('Sign in to confirm you're not a bot'). "
+            "Abra o YouTube logado no navegador, exporte os cookies com a extensao "
+            "'Get cookies.txt LOCALLY' e aponte o arquivo no campo Cookies .txt "
+            "(ou cookies_file no yt_config.json). Chrome/Edge novos podem falhar na leitura "
+            "automatica (DPAPI); o arquivo exportado costuma resolver.")
+    raise last
 
 
 def fetch(url):
+    url = clean_url(url)
     opts = {"quiet": True, "no_warnings": True, "skip_download": True, "noplaylist": True,
             "color": "no_color", "logger": QuietLogger(),
             # metadados nao precisam de formato: nao falhar se o video nao tiver formato baixavel
-            "ignore_no_formats_error": True}
+            "ignore_no_formats_error": True, **js_runtime_opts()}
 
     def _do(o):
         with yt_dlp.YoutubeDL(o) as ydl:
@@ -105,7 +145,7 @@ def fetch(url):
         info = next((e for e in info.get("entries") or [] if e), info)
     rec = {
         "id": info.get("id"),
-        "url": info.get("webpage_url") or url,
+        "url": clean_url(info.get("webpage_url") or url),
         "title": info.get("title"),
         "channel": info.get("channel") or info.get("uploader"),
         "duration_s": info.get("duration"),
@@ -132,9 +172,37 @@ def fetch(url):
     return rec
 
 
-def save_record(rec):
+def save_record(rec, arquivo_video=None):
     os.makedirs(OUT, exist_ok=True)
-    meta_path = os.path.join(OUT, f"{rec['id']}.json")
+    from .naming import proximo_nome
+    if arquivo_video:
+        stem = os.path.splitext(os.path.basename(str(arquivo_video)))[0]
+    else:
+        base_nome = proximo_nome("ENT", rec.get("title") or rec.get("id") or "video",
+                                 "videos", ".mp4", raiz=["videos", OUT])
+        stem = os.path.splitext(os.path.basename(base_nome))[0]
+    meta_path = os.path.join(OUT, stem + ".json")
+    thumb_path = os.path.join(OUT, stem + ".jpg")
+    # remove metadado legado <id>.json/.jpg quando o novo nome for diferente
+    vid = rec.get("id")
+    if vid:
+        antigo = os.path.join(OUT, f"{vid}.json")
+        if os.path.abspath(antigo) != os.path.abspath(meta_path) and os.path.isfile(antigo):
+            for p in (antigo, os.path.join(OUT, f"{vid}.jpg")):
+                try:
+                    os.remove(p)
+                except OSError:
+                    pass
+    old_thumb = rec.get("thumbnail")
+    if old_thumb and os.path.isfile(old_thumb) and os.path.abspath(old_thumb) != os.path.abspath(thumb_path):
+        try:
+            if os.path.isfile(thumb_path):
+                os.remove(thumb_path)
+            os.replace(old_thumb, thumb_path)
+        except OSError:
+            pass
+    if os.path.isfile(thumb_path):
+        rec["thumbnail"] = thumb_path
     with open(meta_path, "w", encoding="utf-8") as fp:
         json.dump(rec, fp, ensure_ascii=False, indent=2)
     idx_path = os.path.join(OUT, "index.json")
@@ -150,7 +218,7 @@ def save_record(rec):
         json.dump(index, fp, ensure_ascii=False, indent=2)
     try:
         from . import links
-        links.registrar_rec(rec)
+        links.registrar_rec(rec, arquivo=os.path.basename(arquivo_video) if arquivo_video else None)
     except Exception:
         pass
     return meta_path

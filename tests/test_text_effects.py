@@ -134,6 +134,18 @@ class TestTextEffects(unittest.TestCase):
             finally:
                 os.chdir(old)
 
+    def test_filtros_cartas(self):
+        linhas, t_ab = editor._cards_filters(0, 10.0, 1.0)
+        texto = "\n".join(linhas)
+        self.assertGreater(t_ab, 1.0)
+        self.assertIn("split=3", texto)
+        self.assertIn("crop=640:1080:1280:0", texto)
+        self.assertIn("cardk20", texto)
+        self.assertIn("pow(1-clip", texto)
+        self.assertIn("cardsT0", texto)
+        self.assertEqual(editor._norm_plan_value("cards", "sim"), True)
+        self.assertEqual(editor._norm_plan_value("cards", "nao"), False)
+
     def test_avatares_emoji(self):
         with tempfile.TemporaryDirectory() as td:
             paths = editor.ensure_emoji_avatars(td)

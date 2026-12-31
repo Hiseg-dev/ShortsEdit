@@ -62,6 +62,60 @@ class TestTrechosLote(unittest.TestCase):
                 trechos.probe_duration, trechos.detectar_cenas = orig_dur, orig_cenas
                 os.chdir(old)
 
+    def test_capitulos_da_descricao(self):
+        desc = ("AS MELHORES MUSICAS DE ROCK NO PIANO\n"
+                "0:00 - Metallica - Nothing Else Matters\n"
+                "06:15 - Roxette - Listen To Your Heart\n"
+                "1:03:16 - System of a Down - Chop Suey\n")
+        caps = trechos.parse_capitulos(desc)
+        self.assertEqual(caps, [(0.0, "Metallica - Nothing Else Matters"),
+                                (375.0, "Roxette - Listen To Your Heart"),
+                                (3796.0, "System of a Down - Chop Suey")])
+        old = os.getcwd()
+        with tempfile.TemporaryDirectory() as td:
+            os.chdir(td)
+            orig = trechos.probe_duration
+            trechos.probe_duration = lambda p: 20.0
+            try:
+                os.makedirs("videos")
+                os.makedirs(os.path.join("meta", "youtube"))
+                video = os.path.join("videos", "abc123.mp4")
+                open(video, "w").close()
+                with open(os.path.join("meta", "youtube", "abc123.json"), "w",
+                          encoding="utf-8") as fp:
+                    json.dump({"title": "Rock Piano", "description":
+                               "0:00 - Musica A\n0:05 - Musica B\n0:20 - Curta"}, fp)
+                folder, n = trechos.make_trechos_capitulos(video)
+                self.assertEqual(n, 2)
+                recs = self._ler(folder)
+                self.assertEqual([(r["start"], r["end"], r["text"]) for r in recs],
+                                 [(0.0, 5.0, "Musica A"), (5.0, 20.0, "Musica B")])
+                self.assertTrue(all(r["origem"] == "capitulo" for r in recs))
+                self.assertTrue(any(f.startswith("capitulo_") for f in os.listdir(folder)))
+            finally:
+                trechos.probe_duration = orig
+                os.chdir(old)
+
+    def test_capitulos_com_duracao_maxima(self):
+        old = os.getcwd()
+        with tempfile.TemporaryDirectory() as td:
+            os.chdir(td)
+            orig = trechos.probe_duration
+            trechos.probe_duration = lambda p: 20.0
+            try:
+                os.makedirs("videos")
+                video = os.path.join("videos", "Game.mp4")
+                open(video, "w").close()
+                folder, n = trechos.make_trechos_capitulos(
+                    video, [(0.0, "A"), (5.0, "B")], duracao_max=3.0)
+                self.assertEqual(n, 2)
+                recs = self._ler(folder)
+                self.assertEqual([(r["start"], r["end"], r["text"]) for r in recs],
+                                 [(0.0, 3.0, "A"), (5.0, 8.0, "B")])
+            finally:
+                trechos.probe_duration = orig
+                os.chdir(old)
+
     def test_pasta_pelo_titulo(self):
         old = os.getcwd()
         with tempfile.TemporaryDirectory() as td:

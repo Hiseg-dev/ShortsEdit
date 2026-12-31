@@ -84,22 +84,60 @@ def obter(arquivo, path=LINKS_PATH):
     if base in data["arquivos"]:
         return data["arquivos"][base]
     stem = os.path.splitext(base)[0]
-    for cand in (stem, stem.split("_")[0]):
+    tokens = [stem] + stem.split("_")
+    for cand in tokens:
         if cand in data["ids"]:
             return data["ids"][cand]
-    # fallback: metadados em meta/youtube/<id>.json gravados antes do meta/links.json
-    vid = stem.split("_")[0]
-    meta = os.path.join("meta", "youtube", vid + ".json")
-    if os.path.isfile(meta):
+    # fallback: metadados em meta/youtube (nome novo ou antigo por id)
+    for vid in tokens:
+        meta = meta_path_por_id(vid)
+        if meta:
+            try:
+                with open(meta, encoding="utf-8") as fp:
+                    r = json.load(fp)
+                url = r.get("url") or (f"https://www.youtube.com/watch?v={r.get('id') or vid}")
+                return {"url": url, "id": r.get("id") or vid,
+                        "title": r.get("title") or "", "channel": r.get("channel") or ""}
+            except Exception:
+                pass
+    return None
+
+
+def meta_path_por_id(vid):
+    idx = os.path.join("meta", "youtube", "index.json")
+    if os.path.isfile(idx):
         try:
-            with open(meta, encoding="utf-8") as fp:
-                r = json.load(fp)
-            url = r.get("url") or (f"https://www.youtube.com/watch?v={r.get('id') or vid}")
-            return {"url": url, "id": r.get("id") or vid,
-                    "title": r.get("title") or "", "channel": r.get("channel") or ""}
+            with open(idx, encoding="utf-8") as fp:
+                arr = json.load(fp)
+            for r in arr:
+                if r.get("id") == vid:
+                    mp = r.get("meta")
+                    if mp and os.path.isfile(mp):
+                        return mp
         except Exception:
             pass
-    return None
+    p = os.path.join("meta", "youtube", str(vid) + ".json")
+    return p if os.path.isfile(p) else None
+
+
+def meta_do_video(arquivo):
+    """Caminho do meta/youtube/*.json do video (nome igual ao do mp4, ou por id)."""
+    stem = os.path.splitext(os.path.basename(str(arquivo)))[0]
+    p = os.path.join("meta", "youtube", stem + ".json")
+    if os.path.isfile(p):
+        return p
+    info = obter(arquivo)
+    vid = (info or {}).get("id") or stem.split("_")[0]
+    return meta_path_por_id(vid)
+
+
+def id_do_arquivo(arquivo, path=LINKS_PATH):
+    """Id do YouTube de um video local (aceita nome antigo por id ou novo NNNENT_...)."""
+    info = obter(arquivo, path)
+    if info and info.get("id"):
+        return info["id"]
+    stem = os.path.splitext(os.path.basename(str(arquivo)))[0]
+    return stem.split("_")[0]
 
 
 def url_para(arquivo, path=LINKS_PATH):
@@ -135,8 +173,13 @@ def sincronizar_dos_metadados(path=LINKS_PATH):
         for f in sorted(os.listdir("videos")):
             if not f.lower().endswith((".mp4", ".mov", ".mkv", ".webm", ".m4v")):
                 continue
-            vid = os.path.splitext(f)[0].split("_")[0]
-            if vid in data["ids"] and f not in data["arquivos"]:
+            stem = os.path.splitext(f)[0]
+            vid = None
+            for cand in [stem] + stem.split("_"):
+                if cand in data["ids"]:
+                    vid = cand
+                    break
+            if vid and f not in data["arquivos"]:
                 data["arquivos"][f] = dict(data["ids"][vid], arquivo=f)
     salvar(data, path)
     return data

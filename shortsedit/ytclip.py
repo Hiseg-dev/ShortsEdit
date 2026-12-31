@@ -14,7 +14,8 @@ try:
 except ModuleNotFoundError:
     raise SystemExit("yt-dlp nao instalado. Rode: uv pip install --python .venv\\Scripts\\python.exe yt-dlp")
 
-from .ytmeta import QuietLogger, fetch as yt_fetch, save_record, with_cookies
+from .ytmeta import (QuietLogger, clean_url, fetch as yt_fetch, js_runtime_opts, save_record,
+                     with_cookies)
 from .editor import probe_duration
 
 THUMB_MAP = os.path.join("meta", "thumbs_map.json")
@@ -61,6 +62,7 @@ def compact(path, maxrate="1800k"):
 
 
 def download_clip(url, start, end, rec=None, full=False):
+    url = clean_url(url)
     if rec is None:
         try:
             rec = yt_fetch(url)
@@ -85,17 +87,20 @@ def download_clip(url, start, end, rec=None, full=False):
         "format": "bv*[height<=1080]+ba/b[height<=1080]/bv*+ba/b",
         "format_sort": ["res:1080"],
         "merge_output_format": "mp4",
+        **js_runtime_opts(),
     }
     os.makedirs(VIDEOS, exist_ok=True)
+    from .naming import proximo_nome
+    titulo = rec.get("title") or rec.get("id") or "video"
     if full:
-        out = os.path.join(VIDEOS, f"{rec['id']}.mp4")
+        out = proximo_nome("ENT", titulo, VIDEOS, ".mp4", raiz=VIDEOS)
     else:
-        out = os.path.join(VIDEOS, f"{rec['id']}_{fmt(start)}-{fmt(end)}.mp4")
+        out = proximo_nome("ENT", f"{titulo} {fmt(start)}-{fmt(end)}s", VIDEOS, ".mp4", raiz=VIDEOS)
         # prefere HLS (m3u8) no corte, como no down_play: seek por HTTP mais confiavel
         opts["format_sort"] = ["proto:m3u8_native:m3u8", "res:1080"]
         opts["download_ranges"] = download_range_func(None, [(start, end)])
         opts["force_keyframes_at_cuts"] = True
-    opts["outtmpl"] = os.path.splitext(out)[0] + ".%(ext)s"
+    opts["outtmpl"] = os.path.splitext(out)[0].replace("%", "%%") + ".%(ext)s"
 
     def _do(o):
         with yt_dlp.YoutubeDL(o) as ydl:
@@ -132,7 +137,8 @@ def download_clip(url, start, end, rec=None, full=False):
         detail = ""
         try:
             diag = {"quiet": True, "no_warnings": True, "skip_download": True, "noplaylist": True,
-                    "color": "no_color", "logger": QuietLogger(), "ignore_no_formats_error": True}
+                    "color": "no_color", "logger": QuietLogger(), "ignore_no_formats_error": True,
+                    **js_runtime_opts()}
 
             def _info(o):
                 with yt_dlp.YoutubeDL(o) as ydl:
@@ -147,7 +153,9 @@ def download_clip(url, start, end, rec=None, full=False):
             pass
         raise RuntimeError(
             f"nenhum formato baixavel neste video ({last_err}). Formatos vistos: {detail or 'nenhum'} "
-            f"- se vazio, o video pode exigir login/PO token, ser de membros, aluguel ou DRM")
+            f"- se so houver storyboard/vazio, instale Node.js ou Deno (solver JS do yt-dlp) "
+            f"e/ou atualize os cookies; o video tambem pode exigir login/PO token, ser de membros, "
+            f"aluguel ou DRM")
     if not os.path.isfile(out):
         base = os.path.splitext(os.path.basename(out))[0]
         alts = [f for f in os.listdir(VIDEOS) if f.startswith(base) and f.endswith(".mp4")]
@@ -158,6 +166,10 @@ def download_clip(url, start, end, rec=None, full=False):
         before = os.path.getsize(out)
         compact(out)
         print(f"  compactado: {before / 1048576:.0f} MB -> {os.path.getsize(out) / 1048576:.0f} MB")
+    try:
+        save_record(rec, arquivo_video=out)
+    except Exception:
+        pass
     thumb = rec.get("thumbnail")
     if thumb and os.path.isfile(thumb):
         data = {}
